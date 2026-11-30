@@ -3408,9 +3408,18 @@ const parseThemeOrderPreview = (
 
 const parseOrderReceipt = (response: MtsResponse): OrderReceipt => {
   const error = methodErrorFromHeader(response)
+  // Fixed-width Shift_JIS layout after the 70-byte MTS header (F2105/F2135/F2136/
+  // F2137/F2206/F2236 order reception): tradeTitle(20), acceptDateF(17),
+  // orderNumber(6), orderId(7). acceptDateF ends in a timestamp whose trailing
+  // digits sit directly against the order number, so text scanning merges them;
+  // the order number must be read positionally.
+  const orderNumber = readShiftJisField(response.buffer, MTS_HEADER_BYTES + 37, 6).trim()
   return {
     accepted: !error?.code || error.code === '000000',
-    orderId: response.text.slice(MTS_HEADER_BYTES).match(/\b[0-9]{6,}\b/)?.[0],
+    orderId:
+      response.buffer.length > MTS_HEADER_BYTES + 43 && /^[0-9]+$/.test(orderNumber)
+        ? orderNumber
+        : undefined,
     acceptedAt: response.header.lastExecutionTime || undefined,
     message: collectMessages(response.text).join('\n') || undefined,
     error,
