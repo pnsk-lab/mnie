@@ -714,7 +714,14 @@ export const reconcileVirtualOrder = (db: Db, orderId: string, result: Record<st
     return
   }
   const changes = effects?.changes ?? []
-  const reference = `${order.id}:${requestHash({ state, changes })}`
+  // The movement reference must be unique for every re-application: when the
+  // broker-reported amounts oscillate (e.g. market-order reservations priced
+  // off a live quote), the same state+changes pair legitimately recurs, and a
+  // purely content-derived reference collides with the earlier movement in the
+  // uniqueness constraint, permanently breaking sync for the order. Idempotency
+  // is already guaranteed above by the state+changes equality check inside the
+  // same transaction, so each applied transition uses a fresh random suffix.
+  const reference = `${order.id}:${requestHash({ state, changes })}:${randomId('sync')}`
   if (order.state === state && requestHash({ changes: order.changes }) === requestHash({ changes }))
     return
   try {
