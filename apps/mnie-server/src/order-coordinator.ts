@@ -675,9 +675,30 @@ export const reconcileVirtualOrder = (db: Db, orderId: string, result: Record<st
     (result.id !== order.providerOrderId && resultOrderNumber !== order.providerOrderId)
   )
     throw new Error('broker order identity mismatch')
-  const effects = result.effects as FinancialOperationEffects | undefined
-  if (effects && effects.referenceId !== order.providerOrderId)
+  const rawEffects = result.effects as FinancialOperationEffects | undefined
+  if (rawEffects && rawEffects.referenceId !== order.providerOrderId)
     throw new Error('broker effects identity mismatch')
+  // Broker inquiries do not always report the account-type granularity the
+  // reservation ledger keys on: a security effect without an accountType would
+  // target a separate unspecified asset line that has no balance, breaking the
+  // reapplication. The effects are attributable to this order by construction,
+  // so the order's own account type completes the asset reference.
+  const orderAccountType =
+    typeof (order.request as Record<string, unknown> | undefined)?.accountType === 'string'
+      ? ((order.request as Record<string, unknown>).accountType as string)
+      : undefined
+  const effects = rawEffects
+    ? {
+        ...rawEffects,
+        changes: rawEffects.changes.map((change) =>
+          change.asset.kind === 'security' &&
+          !('accountType' in change.asset && change.asset.accountType) &&
+          orderAccountType
+            ? { ...change, asset: { ...change.asset, accountType: orderAccountType } }
+            : change,
+        ),
+      }
+    : undefined
   const status = String(result.status ?? 'unknown')
   const state =
     status === 'executed'

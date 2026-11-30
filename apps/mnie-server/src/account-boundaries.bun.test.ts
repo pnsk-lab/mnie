@@ -444,6 +444,93 @@ describe('public account isolation and durable orders', () => {
         .find((row) => row.id === order.id)?.error,
     ).toBeNull()
   })
+  test('security effects without broker accountType reconcile onto the order account type', async () => {
+    const { db, a } = await setup()
+    const reservation = [
+      {
+        asset: {
+          kind: 'security' as const,
+          instrumentId: '7203',
+          venue: 'TSE',
+          positionType: 'cash' as const,
+          accountType: 'specific',
+        },
+        availableDelta: '-1',
+        reservedDelta: '1',
+        pendingDelta: '0',
+      },
+    ]
+    await db.insert(virtualAccountAssets).values({
+      virtualAccountId: a.id,
+      assetKey: 'security:7203:TSE:cash:specific',
+      assetKind: 'security',
+      available: '1',
+      reserved: '0',
+      pending: '0',
+      updatedAt: new Date(),
+    })
+    const sellRequest = { ...request, side: 'sell', accountType: 'specific' }
+    const sellPreview = await storeOrderQuote(
+      db,
+      a.id,
+      owner,
+      'investments.orders.preview',
+      sellRequest,
+      {
+        confirmationToken: 'sell-provider-token',
+        projectedAssetChanges: reservation,
+        warnings: [],
+      },
+    )
+    const order = await createCoordinatedOrder(
+      db,
+      a.id,
+      owner,
+      {
+        ...sellRequest,
+        confirmationToken: sellPreview.confirmationToken,
+        idempotencyKey: 'sell-1',
+        allowTransaction: true,
+      },
+      async () => ({
+        id: 'broker-sell',
+        status: 'open',
+        effects: { referenceId: 'broker-sell', changes: reservation },
+      }),
+    )
+    // The broker inquiry reports the same reservation without account-type
+    // granularity; it must still apply to the order's account-type ledger line.
+    expect(() =>
+      reconcileVirtualOrder(db, order.id, {
+        id: 'broker-sell',
+        status: 'open',
+        executedQuantity: '0',
+        effects: {
+          referenceId: 'broker-sell',
+          changes: [
+            {
+              asset: {
+                kind: 'security' as const,
+                instrumentId: '7203',
+                venue: 'TSE',
+                positionType: 'cash' as const,
+              },
+              availableDelta: '-1',
+              reservedDelta: '1',
+              pendingDelta: '0',
+            },
+          ],
+        },
+      }),
+    ).not.toThrow()
+    const row = db
+      .select()
+      .from(virtualOrders)
+      .all()
+      .find((entry) => entry.id === order.id)
+    expect(row?.state).toBe('open')
+    expect(row?.error).toBeNull()
+  })
   test('a restart preserves ambiguous orders and their reservations', async () => {
     const { db, a } = await setup()
     const preview = await quote(db, a.id)
