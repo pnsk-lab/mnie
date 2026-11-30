@@ -343,6 +343,7 @@ const commonOrder = (order: Order, accountId: string): InvestmentOrder => ({
   correctable: order.correctable,
   settlementCurrency: order.settlementCurrency,
   accountInformation: order.accountInformation,
+  orderNumber: order.orderNumber,
 })
 
 const commonCashPosition = (position: CashPosition, accountId: string): InvestmentPosition => ({

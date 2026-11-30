@@ -592,6 +592,8 @@ export interface InvestmentOrder extends FinancialOperationEffectResult {
   /** ISO 4217 settlement currency when the order settles in a non-default currency. */
   settlementCurrency?: string
   accountInformation?: string
+  /** Broker-facing order number when distinct from the canonical order id. */
+  orderNumber?: string
 }
 
 export interface OpenOrderSnapshotScopeError {

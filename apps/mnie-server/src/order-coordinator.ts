@@ -667,7 +667,13 @@ export const changeCoordinatedOrder = async (
 /** Reconcile an identified broker order. Missing effects are never guessed from account totals. */
 export const reconcileVirtualOrder = (db: Db, orderId: string, result: Record<string, unknown>) => {
   const order = db.select().from(virtualOrders).where(eq(virtualOrders.id, orderId)).get()
-  if (!order || !order.providerOrderId || result.id !== order.providerOrderId)
+  const resultOrderNumber =
+    typeof result.orderNumber === 'string' && result.orderNumber ? result.orderNumber : undefined
+  if (
+    !order ||
+    !order.providerOrderId ||
+    (result.id !== order.providerOrderId && resultOrderNumber !== order.providerOrderId)
+  )
     throw new Error('broker order identity mismatch')
   const effects = result.effects as FinancialOperationEffects | undefined
   if (effects && effects.referenceId !== order.providerOrderId)
