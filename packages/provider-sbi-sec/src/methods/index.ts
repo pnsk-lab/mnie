@@ -5645,6 +5645,12 @@ const parseTrailingError = (
     message: emptyToUndefined(message),
   }
   throwIfMethodError(error, response)
+  // The trailer is a fixed-width block the server always appends after order
+  // records: success is status "0" with a blank code. Only an explicit error
+  // code or a non-zero status marks an actual failure.
+  const hasErrorCode = !!error.code && error.code !== '000000'
+  const hasErrorStatus = !!error.status && error.status !== '0'
+  if (!hasErrorCode && !hasErrorStatus) return undefined
   return error
 }
 
