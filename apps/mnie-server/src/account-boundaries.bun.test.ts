@@ -396,6 +396,54 @@ describe('public account isolation and durable orders', () => {
     ).toMatchObject({ available: '40', reserved: '30' })
     expect((await listVirtualAccountAssets(db, b.id, owner))[0]?.available).toBe('100')
   })
+  test('oscillating open-order reservation amounts reapply without breaking sync', async () => {
+    const { db, a } = await setup()
+    const order = await createCoordinatedOrder(
+      db,
+      a.id,
+      owner,
+      submitInput(await quote(db, a.id)),
+      async () => ({
+        id: 'broker-oscillating',
+        status: 'open',
+        effects: { referenceId: 'broker-oscillating', changes },
+      }),
+    )
+    const snapshot = (available: string, reserved: string) => ({
+      id: 'broker-oscillating',
+      status: 'open',
+      executedQuantity: '0',
+      effects: {
+        referenceId: 'broker-oscillating',
+        changes: [
+          {
+            asset: { kind: 'cash' as const, currency: 'JPY' },
+            availableDelta: available,
+            reservedDelta: reserved,
+            pendingDelta: '0',
+          },
+        ],
+      },
+    })
+    // Live market-order reservations are repriced off the quote, so the same
+    // amounts recur as the quote oscillates; reapplication must stay correct.
+    reconcileVirtualOrder(db, order.id, snapshot('-62', '62'))
+    reconcileVirtualOrder(db, order.id, snapshot('-60', '60'))
+    reconcileVirtualOrder(db, order.id, snapshot('-62', '62'))
+    reconcileVirtualOrder(db, order.id, snapshot('-60', '60'))
+    expect(
+      (await listVirtualAccountAssets(db, a.id, owner)).find(
+        (asset) => asset.assetKey === 'cash:JPY',
+      ),
+    ).toMatchObject({ available: '40', reserved: '60' })
+    expect(
+      db
+        .select()
+        .from(virtualOrders)
+        .all()
+        .find((row) => row.id === order.id)?.error,
+    ).toBeNull()
+  })
   test('a restart preserves ambiguous orders and their reservations', async () => {
     const { db, a } = await setup()
     const preview = await quote(db, a.id)
