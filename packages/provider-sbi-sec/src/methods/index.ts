@@ -2944,7 +2944,7 @@ const parseTodayExecutedOrders = (
       name: extractIssueName(issueName),
     }
     orders.push({
-      id: orderId || orderNumber || `${response.header.trCode}-${i}`,
+      id: orderNumber || orderId || `${response.header.trCode}-${i}`,
       issue,
       side: mapSide(tradeId),
       sideText: emptyToUndefined(tradeIdText),
@@ -3042,7 +3042,7 @@ const parseRecentOrders = (
     const status =
       mapOrderStatusCode(statusCode) ?? mapOrderStatus(`${statusText} ${executionStatusText}`)
     orders.push({
-      id: orderId || orderNumber || `${response.header.trCode}-${i}`,
+      id: orderNumber || orderId || `${response.header.trCode}-${i}`,
       issue: {
         code,
         market: publicDomesticMarket(market, 'orders.inquiry'),
@@ -3127,7 +3127,7 @@ const parseIssueOpenOrders = (
     reader.skip(10)
     reader.skip(1)
     orders.push({
-      id: orderId || orderNumber || `${response.header.trCode}-${i}`,
+      id: orderNumber || orderId || `${response.header.trCode}-${i}`,
       issue: { code: optionIssueCode, market: optionMarket },
       side: mapSide(tradeId),
       sideText: emptyToUndefined(tradeIdText),
