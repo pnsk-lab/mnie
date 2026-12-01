@@ -843,3 +843,24 @@ describe('US stock settlement currency handling', () => {
     )
   })
 })
+
+test('closing a provider cancels pending BRiSK initialization', async () => {
+  const { value } = client()
+  const connectRealtime = vi.fn<SbiClientMethods['session']['brisk']['connectRealtime']>(
+    async (options) =>
+      new Promise((_, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+          once: true,
+        })
+      }),
+  )
+  value.session.brisk = { establish: vi.fn(), connectRealtime }
+  const provider = createProviderFromClient(value)
+  const initializing = expect(provider.connectBriskRealtime()).rejects.toMatchObject({
+    name: 'AbortError',
+  })
+  await provider.close()
+  await initializing
+  await expect(provider.connectBriskRealtime()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(connectRealtime).toHaveBeenCalledTimes(1)
+})

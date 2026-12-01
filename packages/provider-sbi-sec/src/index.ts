@@ -1,5 +1,19 @@
+export type {
+  BriskRealtimeBoot,
+  BriskRealtimeConnectOptions,
+  BriskRealtimeConnection,
+} from './brisk/realtime'
+export type {
+  BriskBoard,
+  BriskBoardOrders,
+  BriskBoardRow,
+  BriskMasterIssue,
+  BriskOhlc,
+  BriskQuote,
+  BriskTrade,
+} from './brisk/protocol'
 export { connectWithPasskey } from './provider'
-export type { SbiSecOperations } from './provider'
+export type { SbiSecOperations, SbiSecProvider } from './provider'
 export { createStoredCredentialPasskeyProvider } from './session/passkey'
 export {
   SBI_SERVER_ERROR_MESSAGES,
@@ -18,6 +32,7 @@ export type {
   StoredWebAuthnCredential,
   StoredWebAuthnCredentialSecret,
   AccountAssetsValuationDetail,
+  BriskSession,
   AccountAssetsValuationSummary,
   AccountAssetsValuations,
   ExchangeAccountKind,

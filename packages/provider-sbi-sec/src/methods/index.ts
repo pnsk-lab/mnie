@@ -7,6 +7,7 @@ import type {
   AccountAssetsValuationSummary,
   Board,
   BoardPriceLevel,
+  BriskSession,
   BuyingPower,
   CashPosition,
   CashPositionList,
@@ -107,6 +108,7 @@ import {
   mtsMarketToDomestic,
 } from '../markets'
 import { createUsStockAdapter } from './us-stock'
+import { BriskRealtimeConnection, type BriskRealtimeConnectOptions } from '../brisk/realtime'
 
 const COMM_GATE_PATH = '/mtsmobile/commgate'
 const MEMBER_SITE_ORIGIN = 'https://member.c.sbisec.co.jp'
@@ -343,6 +345,11 @@ export const createMethodsFromSession = (session: SbiSession): SbiClientMethods 
     session: {
       profile: async () => session.profile,
       export: async () => JSON.parse(JSON.stringify(session)) as SbiSession,
+      brisk: {
+        establish: async () => ensureBriskSession(session),
+        connectRealtime: async (options?: BriskRealtimeConnectOptions) =>
+          BriskRealtimeConnection.connect(session, options),
+      },
     },
     account: {
       profile: async () => session.profile,
@@ -1771,6 +1778,242 @@ const createMainSiteAuth = async (session: SbiSession): Promise<MainSiteAuthCach
     cookies: jar,
     authenticatedAt: new Date().toISOString(),
   }
+}
+
+export const ensureBriskSession = async (session: SbiSession): Promise<BriskSession> => {
+  const mainSite = (session.mainSite ??= {})
+  const cached = mainSite.brisk
+  if (cached && Date.now() - Date.parse(cached.authenticatedAt) < MAIN_SITE_AUTH_CACHE_TTL_MS) {
+    return cached
+  }
+  if (mainSite.briskPromise) return mainSite.briskPromise
+
+  mainSite.briskPromise = createBriskSession(session)
+    .then((brisk) => {
+      mainSite.brisk = brisk
+      return brisk
+    })
+    .finally(() => {
+      mainSite.briskPromise = undefined
+    })
+  return mainSite.briskPromise
+}
+
+const createBriskSession = async (session: SbiSession): Promise<BriskSession> => {
+  const auth = await ensureMainSiteAuth(session)
+  if (!auth.cookies?.length) {
+    throw new Error('main site authentication did not return cookies required for BRiSK')
+  }
+  const etGatePath = session.mainSite?.etGatePath
+  if (!etGatePath) throw new Error('SBI_MAIN_SITE_ET_GATE_PATH is required')
+
+  const jar = auth.cookies.map((cookie) => ({ ...cookie }))
+  const domesticTopUrl = new URL(etGatePath, auth.baseUrl)
+  for (const [key, value] of Object.entries(briskDomesticTopParams())) {
+    domesticTopUrl.searchParams.set(key, value)
+  }
+  const domesticTop = await followCookieJarRedirects(
+    jar,
+    domesticTopUrl,
+    {},
+    'BRiSK domestic stock navigation',
+  )
+  if (!domesticTop.response.ok) {
+    throw new Error(
+      `BRiSK domestic stock page request failed with HTTP ${domesticTop.response.status}`,
+    )
+  }
+  const domesticTopHtml = decodeShiftJis(Buffer.from(await domesticTop.response.arrayBuffer()))
+  const briskLink = extractBriskLink(domesticTopHtml, domesticTop.url)
+  if (!briskLink) throw new Error('domestic stock page did not include a BRiSK link')
+
+  const redirectPage = await followCookieJarRedirects(
+    jar,
+    briskLink,
+    { headers: { referer: domesticTop.url.toString() } },
+    'BRiSK redirect navigation',
+  )
+  if (!redirectPage.response.ok) {
+    throw new Error(`BRiSK redirect page request failed with HTTP ${redirectPage.response.status}`)
+  }
+  const redirectHtml = decodeShiftJis(Buffer.from(await redirectPage.response.arrayBuffer()))
+  const form = parseBriskAuthForm(redirectHtml, redirectPage.url)
+
+  const briskApp = await followCookieJarRedirects(
+    jar,
+    form.action,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: redirectPage.url.origin,
+        referer: redirectPage.url.toString(),
+      },
+      body: new URLSearchParams(form.fields),
+    },
+    'BRiSK authentication navigation',
+  )
+  if (!briskApp.response.ok) {
+    throw new Error(`BRiSK application request failed with HTTP ${briskApp.response.status}`)
+  }
+  await briskApp.response.arrayBuffer()
+
+  const briskCookies = jar.filter(
+    (cookie) =>
+      briskApp.url.hostname === cookie.domain ||
+      briskApp.url.hostname.endsWith(`.${cookie.domain}`),
+  )
+  const parametersUrl = new URL('/parameters.js', briskApp.url.origin)
+  const parametersResponse = await fetchWithCookieJar(briskCookies, parametersUrl, {
+    headers: { referer: briskApp.url.toString() },
+  })
+  if (!parametersResponse.ok) {
+    throw new Error(`BRiSK parameters request failed with HTTP ${parametersResponse.status}`)
+  }
+  const zenitaBaseUrl = parseBriskZenitaBaseUrl(await parametersResponse.text())
+
+  return {
+    baseUrl: briskApp.url.origin,
+    zenitaBaseUrl,
+    cookieHeader: cookieHeader(briskCookies, briskApp.url),
+    cookies: briskCookies,
+    authenticatedAt: new Date().toISOString(),
+  }
+}
+
+const briskDomesticTopParams = () => ({
+  _ControlID: 'WPLETsmR001Control',
+  _PageID: 'WPLETsmR001Sdtl15',
+  _DataStoreID: 'DSWPLETsmR001Control',
+  _ActionID: 'noLogin',
+  OutSide: 'on',
+  getFlg: 'on',
+  sw_param1: 'domestic',
+  sw_param2: 'top',
+})
+
+const extractBriskLink = (html: string, baseUrl: URL) => {
+  for (const anchorMatch of html.matchAll(/<a\b[^>]*>/gi)) {
+    const href = attributeValue(anchorMatch[0], 'href')
+    if (!href) continue
+    let url: URL
+    try {
+      url = new URL(href, baseUrl)
+    } catch {
+      continue
+    }
+    if (
+      url.searchParams.get('sw_param1') === 'domestic' &&
+      url.searchParams.get('sw_param2') === 'priceboard' &&
+      url.searchParams.get('sw_param3') === 'brisk' &&
+      url.searchParams.get('sw_param4') === 'redirect'
+    ) {
+      return url
+    }
+  }
+  return undefined
+}
+
+const parseBriskAuthForm = (html: string, baseUrl: URL) => {
+  const formMatch = /<form\b[^>]*\bid=(?:"briskForm"|'briskForm'|briskForm)[^>]*>/i.exec(html)
+  if (!formMatch) throw new Error('BRiSK redirect page did not include the authentication form')
+  const action = attributeValue(formMatch[0], 'action')
+  if (!action) throw new Error('BRiSK authentication form did not include an action')
+  const formEnd = html.indexOf('</form>', formMatch.index + formMatch[0].length)
+  const formHtml = html.slice(
+    formMatch.index,
+    formEnd >= 0 ? formEnd : formMatch.index + formMatch[0].length,
+  )
+  const fields: Array<[string, string]> = []
+  for (const inputMatch of formHtml.matchAll(/<input\b[^>]*>/gi)) {
+    const name = attributeValue(inputMatch[0], 'name')
+    if (!name) continue
+    fields.push([name, attributeValue(inputMatch[0], 'value') ?? ''])
+  }
+  if (!fields.some(([name, value]) => name === 'data' && value)) {
+    throw new Error('BRiSK authentication form did not include authentication data')
+  }
+  return { action: new URL(action, baseUrl), fields }
+}
+
+const parseBriskZenitaBaseUrl = (parameters: string) => {
+  const encoded = /zenitaOrigin\s*=\s*atob\('([^']+)'\)/.exec(parameters)?.[1]
+  if (!encoded) throw new Error('BRiSK parameters did not include zenitaOrigin')
+  const decoded = Buffer.from(encoded, 'base64').toString('utf8')
+  try {
+    return new URL(decoded).origin
+  } catch {
+    throw new Error('BRiSK parameters returned an invalid zenitaOrigin')
+  }
+}
+
+type CookieJarRequestInit = {
+  method?: string
+  body?: RequestInit['body']
+  headers?: RequestInit['headers']
+}
+
+const fetchWithCookieJar = async (
+  jar: MainSiteCookie[],
+  requestUrl: URL,
+  init: CookieJarRequestInit = {},
+) => {
+  const headers = new Headers(init.headers)
+  if (!headers.has('accept')) {
+    headers.set('accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+  }
+  if (!headers.has('user-agent')) headers.set('user-agent', MAIN_SITE_USER_AGENT)
+  const cookie = cookieHeader(jar, requestUrl)
+  if (cookie) headers.set('cookie', cookie)
+  const response = await fetch(requestUrl, {
+    method: init.method,
+    body: init.body,
+    headers,
+    redirect: 'manual',
+  })
+  updateCookieJar(jar, response, requestUrl)
+  return response
+}
+
+const followCookieJarRedirects = async (
+  jar: MainSiteCookie[],
+  initialUrl: URL,
+  init: CookieJarRequestInit,
+  label: string,
+) => {
+  const originalHeaders = new Headers(init.headers)
+  let requestUrl = initialUrl
+  let method = init.method ?? 'GET'
+  let body = init.body
+  let referer = originalHeaders.get('referer') ?? undefined
+
+  for (let redirectCount = 0; redirectCount < 10; redirectCount += 1) {
+    const headers = new Headers(originalHeaders)
+    if (method === 'GET') {
+      headers.delete('content-type')
+      headers.delete('content-length')
+    }
+    if (referer) headers.set('referer', referer)
+    const response = await fetchWithCookieJar(jar, requestUrl, { method, body, headers })
+    const location = response.headers.get('location')
+    if (
+      !location ||
+      (response.status !== 301 &&
+        response.status !== 302 &&
+        response.status !== 303 &&
+        response.status !== 307 &&
+        response.status !== 308)
+    ) {
+      return { response, url: requestUrl }
+    }
+    if (response.status === 301 || response.status === 302 || response.status === 303) {
+      method = 'GET'
+      body = undefined
+    }
+    referer = requestUrl.toString()
+    requestUrl = new URL(location, requestUrl)
+  }
+  throw new Error(`${label} exceeded redirect limit`)
 }
 
 const fetchMainSiteLinkParam = async (session: SbiSession) => {

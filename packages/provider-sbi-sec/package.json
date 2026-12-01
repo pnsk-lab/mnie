@@ -38,11 +38,13 @@
   },
   "dependencies": {
     "@mnie/types": "workspace:*",
-    "iconv-lite": "^0.7.2"
+    "iconv-lite": "^0.7.2",
+    "ws": "8.18.3"
   },
   "devDependencies": {
     "@repo/tsconfig": "workspace:*",
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@types/ws": "8.18.1"
   },
   "peerDependencies": {
     "typescript": "^5"

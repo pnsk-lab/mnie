@@ -548,9 +548,13 @@ const matchesOrderId = (order: Order, orderId: string) =>
  * Adapts SBI Securities' transport implementation to the provider-neutral
  * financial API. SBI-specific methods deliberately remain internal here.
  */
-export const createProviderFromClient = (
-  client: SbiClientMethods,
-): FinancialProvider<SbiSecOperations> => {
+export interface SbiSecProvider extends FinancialProvider<SbiSecOperations> {
+  connectBriskRealtime: SbiClientMethods['session']['brisk']['connectRealtime']
+}
+
+export const createProviderFromClient = (client: SbiClientMethods): SbiSecProvider => {
+  const briskLifetime = new AbortController()
+  const briskConnections = new Set<Promise<unknown>>()
   const projectedChanges = new Map<string, FinancialAssetChange[]>()
   const previewNoLimitPrices = new Map<string, string>()
   const profile = client.session.profile
@@ -1201,8 +1205,25 @@ export const createProviderFromClient = (
       }
       throw new Error(`unsupported SBI Securities operation: ${name}`)
     },
+    connectBriskRealtime: async (options) => {
+      const signal = options?.signal
+        ? AbortSignal.any([briskLifetime.signal, options.signal])
+        : briskLifetime.signal
+      signal.throwIfAborted()
+      const connecting = client.session.brisk.connectRealtime({ ...options, signal })
+      const lifetime = connecting.then(
+        (connection) => connection.closed,
+        () => undefined,
+      )
+      briskConnections.add(lifetime)
+      void lifetime.then(() => briskConnections.delete(lifetime))
+      return connecting
+    },
     exportSession: () => client.session.export(),
-    close: async () => {},
+    close: async () => {
+      briskLifetime.abort()
+      await Promise.all(briskConnections)
+    },
   }
 }
 
@@ -1210,5 +1231,5 @@ export const createProviderFromClient = (
 export const connectWithPasskey = async (
   options: LoginWithPasskeyOptions,
   clientOptions: SbiClientOptions = {},
-): Promise<FinancialProvider<SbiSecOperations>> =>
+): Promise<SbiSecProvider> =>
   createProviderFromClient(await loginWithPasskey(options, clientOptions))
