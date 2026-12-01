@@ -19,8 +19,12 @@ import type {
   InvestmentPosition,
   InvestmentTrade,
   MarketDataStreamEvent,
+  MarketInstrumentMasterRecord,
+  MarketInstrumentMasterSnapshot,
   MarketOhlcBar,
   MarketOhlcSnapshot,
+  MarketTradeRecord,
+  MarketTradesSnapshot,
   MarketTradingSchedule,
   MarketDataStreamRequest,
   MarketDataStreams,
@@ -695,12 +699,21 @@ const mapBriskPriceLimits = (issue: BriskMasterIssue) => ({
   lowerLimitPrice: formatPrice10(issue.limitDown10),
 })
 
-const mapBriskMasterEvent = (issue: BriskMasterIssue): MarketDataStreamEvent => ({
-  type: 'instrument_master',
-  ...mapBriskPriceLimits(issue),
+const mapBriskMasterRecord = (issue: BriskMasterIssue): MarketInstrumentMasterRecord => ({
+  instrumentId: issue.code,
+  venue: 'XTKS',
+  referencePrice: formatPrice10(issue.basePrice10),
+  upperLimitPrice: formatPrice10(issue.limitUp10),
+  lowerLimitPrice: formatPrice10(issue.limitDown10),
   name: issue.name,
   ...(Number.isSafeInteger(issue.lotSize) && issue.lotSize >= 0 ? { lotSize: issue.lotSize } : {}),
   tickType: String(issue.tickType),
+})
+
+const mapBriskMasterEvent = (issue: BriskMasterIssue): MarketDataStreamEvent => ({
+  type: 'instrument_master',
+  ...mapBriskMasterRecord(issue),
+  timestamp: new Date().toISOString(),
 })
 
 const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStreamEvent => ({
@@ -715,17 +728,45 @@ const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStrea
   })),
 })
 
-const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
-  type: 'trade',
+const mapBriskTradeRecord = (trade: BriskTrade): MarketTradeRecord => ({
   instrumentId: trade.code,
   venue: 'XTKS',
-  timestamp: new Date().toISOString(),
   sourceTimeUs: trade.timeUs,
   sourceSequence: trade.frame,
   price: formatPrice10(trade.price10) ?? '0',
   quantity: String(trade.quantity),
   side: formatTradeSide(trade.side),
 })
+
+const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
+  type: 'trade',
+  ...mapBriskTradeRecord(trade),
+  timestamp: new Date().toISOString(),
+})
+
+const mapTradesSnapshot = (
+  connection: BriskRealtimeConnection,
+  instrumentId: string,
+): MarketTradesSnapshot => ({
+  instrumentId,
+  venue: 'XTKS',
+  tradingDate: connection.boot.tradingDate,
+  trades: connection.history(instrumentId).map(mapBriskTradeRecord),
+})
+
+const mapInstrumentMasterSnapshot = (
+  connection: BriskRealtimeConnection,
+  instrumentIds?: string[],
+): MarketInstrumentMasterSnapshot => {
+  const filter = instrumentIds?.length ? new Set(instrumentIds) : null
+  return {
+    venue: 'XTKS',
+    tradingDate: connection.boot.tradingDate,
+    instruments: connection.master
+      .filter((issue) => !filter || filter.has(issue.code))
+      .map(mapBriskMasterRecord),
+  }
+}
 
 export const createProviderFromClient = (
   client: SbiClientMethods,
@@ -828,6 +869,8 @@ export const createProviderFromClient = (
       'investments.market.replay.get',
       'investments.market.ohlc.get',
       'investments.market.schedule.get',
+      'investments.market.trades.list',
+      'investments.market.instruments.list',
       'market.index.major',
       'market.issue.chart',
       'market.issue.ticks',
@@ -957,7 +1000,12 @@ export const createProviderFromClient = (
           await connection.closed
         }
       }
-      if (name === 'investments.market.ohlc.get' || name === 'investments.market.schedule.get') {
+      if (
+        name === 'investments.market.ohlc.get' ||
+        name === 'investments.market.schedule.get' ||
+        name === 'investments.market.trades.list' ||
+        name === 'investments.market.instruments.list'
+      ) {
         if (
           !request ||
           typeof request !== 'object' ||
@@ -969,6 +1017,16 @@ export const createProviderFromClient = (
         if (name === 'investments.market.schedule.get') {
           return (await readMarketSnapshot(mapTradingSchedule)) as never
         }
+        if (name === 'investments.market.instruments.list') {
+          const instrumentIds =
+            'instrumentIds' in request && Array.isArray(request.instrumentIds)
+              ? (request.instrumentIds as string[])
+              : undefined
+          return (await readMarketSnapshot(
+            (connection) => mapInstrumentMasterSnapshot(connection, instrumentIds),
+            instrumentIds,
+          )) as never
+        }
         if (
           !('instrumentId' in request) ||
           typeof request.instrumentId !== 'string' ||
@@ -977,6 +1035,12 @@ export const createProviderFromClient = (
           throw new Error('instrumentId is required')
         }
         const { instrumentId } = request
+        if (name === 'investments.market.trades.list') {
+          return (await readMarketSnapshot(
+            (connection) => mapTradesSnapshot(connection, instrumentId),
+            [instrumentId],
+          )) as never
+        }
         return (await readMarketSnapshot(
           (connection) => mapOhlcSnapshot(connection, instrumentId),
           [instrumentId],
