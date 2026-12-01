@@ -1,6 +1,7 @@
 import type {
   MarketDataStreamEvent,
   MarketDataStreamRequest,
+  MarketQuoteSide,
   StreamSubscribeOptions,
 } from '@mnie/types'
 
@@ -36,6 +37,51 @@ const isOrderBookLevel = (value: unknown) =>
   typeof value.price === 'string' &&
   /^\d+(?:\.\d+)?$/u.test(value.price) &&
   isOrderBookRow(value)
+
+const isDecimal = (value: unknown) => typeof value === 'string' && /^-?\d+(?:\.\d+)?$/u.test(value)
+
+const isTimestamp = (value: unknown) =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) &&
+  Number.isFinite(Date.parse(value))
+
+const isQuoteSide = (value: unknown) => value === 'buy' || value === 'sell'
+
+const isDirectionalQuote = (value: unknown): value is { side: MarketQuoteSide } =>
+  value !== null && typeof value === 'object' && 'side' in value && isQuoteSide(value.side)
+
+const isAuctionQuote = (value: unknown) =>
+  value !== null &&
+  typeof value === 'object' &&
+  'price' in value &&
+  isDecimal(value.price) &&
+  'volume' in value &&
+  isDecimal(value.volume) &&
+  'turnover' in value &&
+  isDecimal(value.turnover) &&
+  'imbalanceSide' in value &&
+  (isQuoteSide(value.imbalanceSide) || value.imbalanceSide === 'balanced')
+
+const hasValidQuoteDetails = (value: Record<string, unknown>) =>
+  ['vwap', 'turnover', 'referencePrice'].every(
+    (key) => value[key] === undefined || isDecimal(value[key]),
+  ) &&
+  (value.indicativeAuction === undefined || isAuctionQuote(value.indicativeAuction)) &&
+  (value.closingAuction === undefined || isAuctionQuote(value.closingAuction)) &&
+  (value.openingAuction === undefined || isAuctionQuote(value.openingAuction)) &&
+  (value.continuousExecutionQuote === undefined ||
+    isDirectionalQuote(value.continuousExecutionQuote)) &&
+  (value.specialQuote === undefined ||
+    (isDirectionalQuote(value.specialQuote) &&
+      (!('renewalTime' in value.specialQuote) || isTimestamp(value.specialQuote.renewalTime)))) &&
+  (value.closingSpecialFill === undefined ||
+    (isDirectionalQuote(value.closingSpecialFill) &&
+      'price' in value.closingSpecialFill &&
+      isDecimal(value.closingSpecialFill.price))) &&
+  (value.instrumentStatus === undefined ||
+    value.instrumentStatus === 'afternoon_trading' ||
+    value.instrumentStatus === 'pre_closing' ||
+    value.instrumentStatus === 'afternoon_closing')
 
 const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
   if (
@@ -82,7 +128,8 @@ const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
         'lowPrice',
         'volume',
       ]) &&
-      (!('isPredicted' in value) || typeof value.isPredicted === 'boolean')
+      (!('isPredicted' in value) || typeof value.isPredicted === 'boolean') &&
+      hasValidQuoteDetails(value)
     )
   }
   return (

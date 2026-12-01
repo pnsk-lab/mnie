@@ -786,6 +786,17 @@ export interface MarketDataStreamRequest {
   channels?: readonly MarketDataStreamChannel[]
 }
 
+export type MarketQuoteSide = 'buy' | 'sell'
+
+export interface MarketAuctionQuote {
+  price: string
+  volume: string
+  turnover: string
+  imbalanceSide: MarketQuoteSide | 'balanced'
+}
+
+export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afternoon_closing'
+
 export type MarketDataStreamEvent =
   | MarketOrderBookEvent
   | {
@@ -801,6 +812,26 @@ export type MarketDataStreamEvent =
       lowPrice?: string
       volume?: string
       isPredicted?: boolean
+      /** Volume-weighted average price of executed trades. */
+      vwap?: string
+      /** Cumulative value of executed trades in the instrument's trading currency. */
+      turnover?: string
+      specialQuote?: {
+        side: MarketQuoteSide
+        /** Scheduled renewal time in ISO 8601, when announced. */
+        renewalTime?: string
+      }
+      continuousExecutionQuote?: { side: MarketQuoteSide }
+      /** Indicative match for regular orders. */
+      indicativeAuction?: MarketAuctionQuote
+      /** Indicative match including closing orders. */
+      closingAuction?: MarketAuctionQuote
+      /** Indicative opening match, including projections when the book does not cross. */
+      openingAuction?: MarketAuctionQuote
+      closingSpecialFill?: { price: string; side: MarketQuoteSide }
+      referencePrice?: string
+      /** Present when the source status has a common API equivalent. */
+      instrumentStatus?: MarketInstrumentStatus
     }
   | {
       type: 'trade'

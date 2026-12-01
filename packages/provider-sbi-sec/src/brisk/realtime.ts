@@ -16,7 +16,7 @@ export interface BriskRealtimeConnectOptions {
   /** Keep snapshot and live updates for quote lookups by frame. */
   retainQuoteHistory?: boolean
   liveOnly?: boolean
-  onQuote?: (quote: BriskQuote) => void
+  onQuote?: (quote: BriskQuote, tradingDate: string) => void
   onOrderBook?: (code: string, book: BriskBoard) => void
   onTrade?: (trade: BriskTrade) => void
   onHeartbeat?: (serverTimeNanoseconds: bigint) => void
@@ -258,7 +258,7 @@ export class BriskRealtimeConnection {
       masterIssueCount: decoder.master.length,
     }
     const emitIssue = (issue: BriskMasterIssue) => {
-      options.onQuote?.(decoder.quote(issue.issueId))
+      options.onQuote?.(decoder.quote(issue.issueId), app.date)
       options.onOrderBook?.(issue.code, decoder.orderBook(issue.issueId))
     }
 

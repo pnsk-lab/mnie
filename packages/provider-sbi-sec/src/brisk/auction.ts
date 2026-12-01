@@ -34,7 +34,7 @@ export function indicativeAuction(
   const result = (price: number, buy: bigint, sell: bigint, uncrossed = false) => {
     const volume = buy < sell ? buy : sell
     if (!volume && (price !== tick || uncrossed)) return noCross
-    return { tick: price, volume, imbalanceSide: buy < sell ? 1 : 0, uncrossed }
+    return { tick: price, volume, imbalanceSide: buy < sell ? 1 : buy > sell ? 0 : 2, uncrossed }
   }
 
   if (bids <= asks && bids > 0n && bids >= asks - asksAt(tick)) {
@@ -106,6 +106,8 @@ export function auctionQuotes(
   return {
     indicativePrice10,
     indicativeOpenPrice10,
+    indicativeOpenVolume: Number(open.volume),
+    indicativeOpenImbalanceSide: open.imbalanceSide,
     indicativeVolume: Number(current.volume),
     indicativeImbalanceSide: current.imbalanceSide,
     closingIndicativePrice10,

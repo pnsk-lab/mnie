@@ -64,6 +64,8 @@ export interface BriskQuote {
   quoteSide: number
   specialQuoteTimeUs: number
   indicativeOpenPrice10: number
+  indicativeOpenVolume: number
+  indicativeOpenImbalanceSide: number
   referencePrice10: number
   volume: number
   turnover10: number
