@@ -138,6 +138,14 @@ export interface MainSiteAuthCache {
   authenticatedAt: string
 }
 
+export interface BriskSession {
+  baseUrl: string
+  zenitaBaseUrl: string
+  cookieHeader: string
+  cookies?: MainSiteCookie[]
+  authenticatedAt: string
+}
+
 export interface MainSiteCookie {
   name: string
   value: string
@@ -157,6 +165,8 @@ export interface MainSiteSession {
   exchangeOrderCompletePath?: string
   auth?: MainSiteAuthCache
   authPromise?: Promise<MainSiteAuthCache>
+  brisk?: BriskSession
+  briskPromise?: Promise<BriskSession>
 }
 
 export interface SbiEndpointOptions {

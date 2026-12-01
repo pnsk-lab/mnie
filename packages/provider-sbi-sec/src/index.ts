@@ -1,5 +1,5 @@
 export { connectWithPasskey } from './provider'
-export type { SbiSecOperations } from './provider'
+export type { SbiSecOperations, SbiSecProvider, SbiSecStreams } from './provider'
 export { createStoredCredentialPasskeyProvider } from './session/passkey'
 export {
   SBI_SERVER_ERROR_MESSAGES,

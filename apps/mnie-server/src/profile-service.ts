@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { Db } from './db'
 import { apiKeys, apiKeyVirtualAccounts, financialAccounts, virtualAccounts } from './db/schema'
 import type { ProviderRegistry } from './providers/registry'
@@ -6,6 +6,24 @@ import { PhysicalAccountGateway } from './physical-account-gateway'
 import { PUBLIC_READ_METHODS } from './rpc/methods'
 import type { AccountAccess } from './account-policy'
 import { assertApiKeyMethodAllowed, isTransactionOperation } from './security/trade-limits'
+
+export const assertProfileAccess = async (db: Db, profileId: string, access: AccountAccess) => {
+  if (access.owner) return
+  if (!access.apiKeyId) throw new Error('profile is not accessible')
+  const grant = db
+    .select({ profileId: financialAccounts.profileId })
+    .from(apiKeyVirtualAccounts)
+    .innerJoin(virtualAccounts, eq(virtualAccounts.id, apiKeyVirtualAccounts.virtualAccountId))
+    .innerJoin(financialAccounts, eq(financialAccounts.id, virtualAccounts.physicalAccountId))
+    .where(
+      and(
+        eq(apiKeyVirtualAccounts.apiKeyId, access.apiKeyId),
+        eq(financialAccounts.profileId, profileId),
+      ),
+    )
+    .get()
+  if (!grant) throw new Error('profile is not accessible')
+}
 
 export class ProfileRpcService {
   readonly gateway: PhysicalAccountGateway
@@ -17,18 +35,6 @@ export class ProfileRpcService {
   }
   close() {
     return this.gateway.close()
-  }
-  async #keyProfileIds(apiKeyId: string) {
-    return new Set(
-      this.db
-        .select({ profileId: financialAccounts.profileId })
-        .from(apiKeyVirtualAccounts)
-        .innerJoin(virtualAccounts, eq(virtualAccounts.id, apiKeyVirtualAccounts.virtualAccountId))
-        .innerJoin(financialAccounts, eq(financialAccounts.id, virtualAccounts.physicalAccountId))
-        .where(eq(apiKeyVirtualAccounts.apiKeyId, apiKeyId))
-        .all()
-        .map((row) => row.profileId),
-    )
   }
   async dispatch(
     method: string,
@@ -47,10 +53,7 @@ export class ProfileRpcService {
             unknown
           >)
         : rest
-    if (access.apiKeyId) {
-      const backed = await this.#keyProfileIds(access.apiKeyId)
-      if (!backed.has(profileId)) throw new Error('profile is not accessible')
-    }
+    await assertProfileAccess(this.db, profileId, access)
     const advertised = await this.gateway.methods(profileId)
     const forApiKey = access.owner && method === 'profile.operations' && params.forApiKey === true
     let operations = advertised.filter(

@@ -10,6 +10,7 @@ import { createOAuthServerProvider } from './security/oauth-provider'
 import { authenticateRequest } from './security/http-auth'
 import { createAuthRoutes } from './routes/auth'
 import { createOAuthRoutes } from './routes/oauth'
+import { createMarketStreamRoutes } from './routes/market-stream'
 import { createMcpRoutes } from './routes/mcp'
 import { createRestRpcRoutes } from './rpc/rest'
 import { createRpcWebSocket } from './rpc/ws'
@@ -69,6 +70,8 @@ export const createServerApp = (
   app.get('/api/ws', rpcWebSocket.upgradeWebSocket)
   const restRpc = createRestRpcRoutes(db, providers, adminRpc)
   app.route('/api/rpc', restRpc)
+  const marketStreams = createMarketStreamRoutes(providers)
+  app.route('/api/v1', marketStreams)
   const mcpRoutes: ReturnType<typeof createMcpRoutes>[] = []
   for (const path of ['/api/mcp', '/mcp']) {
     app.get(`/.well-known/oauth-protected-resource${path}`, (c) =>
@@ -92,6 +95,7 @@ export const createServerApp = (
     providers,
     close: async () => {
       await Promise.all(mcpRoutes.map((routes) => routes.closeMcp()))
+      await marketStreams.closeMarketStreams()
       await restRpc.closeRest()
       await cronSystem.close()
     },

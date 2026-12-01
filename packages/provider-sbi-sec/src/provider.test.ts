@@ -2,6 +2,8 @@ import { describe, expect, test, vi } from 'vite-plus/test'
 import type { InvestmentOrderPlacement, InvestmentOrderRequest } from '@mnie/types'
 import type { SbiClientMethods } from './methods/types'
 import type { Order } from './types'
+import { BriskRealtimeConnection, type BriskRealtimeConnectOptions } from './brisk/realtime'
+import type { BriskQuote } from './brisk/protocol'
 import { createProviderFromClient } from './provider'
 
 const request = (overrides: Partial<InvestmentOrderRequest> = {}): InvestmentOrderRequest => ({
@@ -842,4 +844,95 @@ describe('US stock settlement currency handling', () => {
       }),
     )
   })
+})
+
+test('closing a provider cancels pending market stream initialization', async () => {
+  const { value } = client()
+  const connectRealtime = vi.fn(
+    async (options?: { signal?: AbortSignal }) =>
+      new Promise<never>((_, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+          once: true,
+        })
+      }),
+  )
+  const provider = createProviderFromClient(value, { connectRealtime })
+  const iterator = provider.subscribe!('investments.market.stream', {})[Symbol.asyncIterator]()
+  const initializing = expect(iterator.next()).rejects.toMatchObject({
+    name: 'AbortError',
+  })
+  await provider.close()
+  await initializing
+  const afterClose = provider.subscribe!('investments.market.stream', {})[Symbol.asyncIterator]()
+  await expect(afterClose.next()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(connectRealtime).toHaveBeenCalledTimes(1)
+})
+
+test('market subscriptions normalize events, filter channels and venues, and abort pending reads', async () => {
+  const { value } = client()
+  const closed = Promise.withResolvers<{ code: number; reason: string }>()
+  const subscription = Promise.withResolvers<BriskRealtimeConnectOptions>()
+  const close = vi.fn(() => closed.resolve({ code: 1000, reason: '' }))
+  const connectRealtime = async (options?: BriskRealtimeConnectOptions) => {
+    if (!options) throw new Error('subscription options are required')
+    options.signal?.addEventListener('abort', close, { once: true })
+    subscription.resolve(options)
+    return Object.assign(Object.create(BriskRealtimeConnection.prototype), {
+      close,
+      closed: closed.promise,
+    })
+  }
+  const provider = createProviderFromClient(value, { connectRealtime })
+  expect(provider.streams?.()).toEqual(['investments.market.stream'])
+  const iterator = provider.subscribe!('investments.market.stream', {
+    instruments: [
+      { instrumentId: '7203', venue: 'XTKS' },
+      { instrumentId: '9984', venue: 'XNYS' },
+    ],
+    channels: ['quote', 'trade', 'status'],
+  })[Symbol.asyncIterator]()
+  const starting = iterator.next()
+  const options = await subscription.promise
+  expect(options.issueCodes).toEqual(['7203'])
+  expect((await starting).value).toMatchObject({ type: 'status', state: 'ready' })
+
+  const trade = {
+    code: '7203',
+    issueId: 1,
+    frame: 5,
+    timeUs: 0,
+    price10: 12345,
+    quantity: 100,
+    side: 1,
+  }
+  options.onHeartbeat?.(0n)
+  options.onTrade?.({ ...trade, code: '9984' })
+  options.onTrade?.(trade)
+  expect((await iterator.next()).value).toMatchObject({
+    type: 'trade',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    price: '1234.5',
+    quantity: '100',
+    side: 'buy',
+  })
+  // The adapter consumes quote fields from the transport, including its predicted price.
+  options.onQuote?.({
+    code: trade.code,
+    displayedLastPrice10: 12346,
+    bidPrice10: 12340,
+    isLastPricePredicted: true,
+  } as BriskQuote)
+  expect((await iterator.next()).value).toMatchObject({
+    type: 'quote',
+    instrumentId: '7203',
+    lastPrice: '1234.6',
+    bidPrice: '1234',
+    isPredicted: true,
+  })
+  const waiting = iterator.next()
+  await provider.close()
+  expect(await waiting).toMatchObject({ done: true })
+  expect(options.signal?.aborted).toBe(true)
+  expect(close).toHaveBeenCalled()
 })
