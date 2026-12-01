@@ -120,7 +120,7 @@ test('account and profile SSE share an upstream and filter independently until t
   try {
     const [first, second] = await Promise.all([
       fixture.app.request(
-        `${fixture.accountPath}?instruments=7203&venues=XTKS&channels=orderbook`,
+        `${fixture.accountPath}?instruments=7203&venues=XTKS&channels=orderbook,quote,trade`,
         {
           headers: fixture.headers,
           signal: abort.signal,
@@ -147,16 +147,43 @@ test('account and profile SSE share an upstream and filter independently until t
       market,
       levels: [{ ...market, price: '1234.5' }],
     }
+    const quote = {
+      type: 'quote',
+      timestamp,
+      instrumentId: '7203',
+      venue: 'XTKS',
+      sourceTimeUs: 32_400_000_001,
+      sourceSequence: 42,
+      sourceLatestSequence: 43,
+    } as const
+    const trade = {
+      type: 'trade',
+      timestamp,
+      instrumentId: '7203',
+      venue: 'XTKS',
+      sourceTimeUs: 32_400_000_002,
+      sourceSequence: 43,
+      price: '100',
+      quantity: '10',
+    } as const
     const heartbeat = { type: 'heartbeat', timestamp } as const
     output.enqueue({ ...book, instrumentId: '9984' })
     output.enqueue({ ...book, venue: 'XNYS' })
     output.enqueue(heartbeat)
     output.enqueue(book)
+    output.enqueue(quote)
+    output.enqueue(trade)
     const decoder = new TextDecoder()
     const firstReader = first.body!.getReader()
     const secondReader = second.body!.getReader()
     expect(decoder.decode((await firstReader.read()).value)).toBe(
       `event: orderbook\ndata: ${JSON.stringify(book)}\n\n`,
+    )
+    expect(decoder.decode((await firstReader.read()).value)).toBe(
+      `event: quote\ndata: ${JSON.stringify(quote)}\n\n`,
+    )
+    expect(decoder.decode((await firstReader.read()).value)).toBe(
+      `event: trade\ndata: ${JSON.stringify(trade)}\n\n`,
     )
     expect(decoder.decode((await secondReader.read()).value)).toBe(
       `event: heartbeat\ndata: ${JSON.stringify(heartbeat)}\n\n`,

@@ -814,6 +814,15 @@ export interface MarketAuctionQuote {
 
 export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afternoon_closing'
 
+export interface MarketDataSourceMetadata {
+  /** Source time as integer microseconds since midnight in the venue's local time. */
+  sourceTimeUs?: number
+  /** Source sequence number within this instrument's feed. */
+  sourceSequence?: number
+  /** Latest sequence number known to the source for this instrument. */
+  sourceLatestSequence?: number
+}
+
 export type MarketDataStreamEvent =
   | MarketOrderBookEvent
   | (MarketDataPriceLimits & {
@@ -835,10 +844,11 @@ export type MarketDataStreamEvent =
       venue: string
       timestamp: string
     })
-  | {
+  | (MarketDataSourceMetadata & {
       type: 'quote'
       instrumentId: string
       venue: string
+      /** Time the provider received the event, in ISO 8601 format. */
       timestamp: string
       lastPrice?: string
       bidPrice?: string
@@ -868,16 +878,17 @@ export type MarketDataStreamEvent =
       referencePrice?: string
       /** Present when the source status has a common API equivalent. */
       instrumentStatus?: MarketInstrumentStatus
-    }
-  | {
+    })
+  | (MarketDataSourceMetadata & {
       type: 'trade'
       instrumentId: string
       venue: string
+      /** Time the provider received the event, in ISO 8601 format. */
       timestamp: string
       price: string
       quantity: string
       side?: 'buy' | 'sell' | 'unknown'
-    }
+    })
   | {
       type: 'status'
       state: 'ready' | 'market_finished' | 'closed'

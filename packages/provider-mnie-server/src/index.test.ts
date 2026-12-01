@@ -333,8 +333,9 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
           start(output) {
             for (const chunk of [
               ': comment\r\n\r\nevent: quo',
-              `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}"}\r`,
-              `\n\r\nevent: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
+              `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}","sourceTimeUs":32400000001,"sourceSequence":42,"sourceLatestSequence":43}\r`,
+              `\n\r\nevent: trade\ndata: {"type":"trade","instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}","sourceTimeUs":0,"sourceSequence":0,"price":"100","quantity":"10"}\n\n`,
+              `event: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
               `event: orderbook\ndata: ${JSON.stringify(book)}\n\n`,
               `event: instrument_master\ndata: ${JSON.stringify(master)}\n\n`,
               `event: price_limits\ndata: ${JSON.stringify(limits)}\n\n`,
@@ -359,7 +360,7 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
       'investments.market.stream',
       {
         instruments: [{ instrumentId: '7203', venue: 'XTKS' }],
-        channels: ['quote', 'heartbeat', 'orderbook', 'instrument_master', 'price_limits'],
+        channels: ['quote', 'trade', 'heartbeat', 'orderbook', 'instrument_master', 'price_limits'],
       },
       { signal: abort.signal },
     )[Symbol.asyncIterator]()
@@ -368,6 +369,19 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
       instrumentId: '7203',
       venue: 'XTKS',
       timestamp,
+      sourceTimeUs: 32_400_000_001,
+      sourceSequence: 42,
+      sourceLatestSequence: 43,
+    })
+    expect((await iterator.next()).value).toEqual({
+      type: 'trade',
+      instrumentId: '7203',
+      venue: 'XTKS',
+      timestamp,
+      sourceTimeUs: 0,
+      sourceSequence: 0,
+      price: '100',
+      quantity: '10',
     })
     expect((await iterator.next()).value).toEqual({ type: 'heartbeat', timestamp })
     expect((await iterator.next()).value).toEqual(book)
@@ -378,7 +392,7 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
     expect(Object.fromEntries(url.searchParams)).toEqual({
       instruments: '7203',
       venues: 'XTKS',
-      channels: 'quote,heartbeat,orderbook,instrument_master,price_limits',
+      channels: 'quote,trade,heartbeat,orderbook,instrument_master,price_limits',
     })
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token')
     const pending = iterator.next()
@@ -437,6 +451,43 @@ test('the remote profile surfaces unsupported streaming as an error', async () =
       Symbol.asyncIterator
     ]()
     await expect(iterator.next()).rejects.toThrow('HTTP 501: OPERATION_UNSUPPORTED')
+  } finally {
+    client.close()
+  }
+})
+
+test.each([
+  { sourceTimeUs: '32400000001' },
+  { sourceSequence: -1 },
+  { sourceLatestSequence: Number.MAX_SAFE_INTEGER + 1 },
+  { sourceTimeUs: 0.5 },
+])('the remote profile rejects invalid market source metadata %o', async (metadata) => {
+  const event = {
+    type: 'quote',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: '2026-01-05T00:00:00.000Z',
+    ...metadata,
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(`event: quote\ndata: ${JSON.stringify(event)}\n\n`, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    ),
+  )
+  const client = await connectMnie({
+    baseURL: 'https://example.com',
+    token: 'test-token',
+    WebSocket: OpeningWebSocket as unknown as typeof WebSocket,
+  })
+  try {
+    const iterator = client.profile('test').subscribe!('investments.market.stream', {})[
+      Symbol.asyncIterator
+    ]()
+    await expect(iterator.next()).rejects.toThrow('invalid Mnie market stream event')
   } finally {
     client.close()
   }

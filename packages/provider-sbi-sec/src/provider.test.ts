@@ -915,6 +915,8 @@ test('market subscriptions normalize events, filter channels and venues, and abo
     price: '1234.5',
     quantity: '100',
     side: 'buy',
+    sourceTimeUs: 0,
+    sourceSequence: 5,
   })
   const row = {
     bid: { quantity: 9007199254740993n, orderCount: 7n },
@@ -954,11 +956,11 @@ test('market subscriptions normalize events, filter channels and venues, and abo
   const briskQuote: BriskQuote = {
     issueId: trade.issueId,
     code: trade.code,
-    frame: 5,
-    maxFrame: 5,
+    frame: 7,
+    maxFrame: 9,
     hasPreviousFrame: true,
     hasNextFrame: false,
-    sourceTimeUs: 54_000_000_000,
+    sourceTimeUs: 32_400_000_001,
     lastPrice10: 12345,
     displayedLastPrice10: 12346,
     bidPrice10: 12340,
@@ -1001,6 +1003,9 @@ test('market subscriptions normalize events, filter channels and venues, and abo
     instrumentId: '7203',
     lastPrice: '1234.6',
     bidPrice: '1234',
+    sourceTimeUs: 32_400_000_001,
+    sourceSequence: 7,
+    sourceLatestSequence: 9,
     isPredicted: true,
     vwap: '1234.5',
     turnover: '123450',

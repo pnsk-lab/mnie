@@ -83,6 +83,9 @@ const hasValidQuoteDetails = (value: Record<string, unknown>) =>
     value.instrumentStatus === 'pre_closing' ||
     value.instrumentStatus === 'afternoon_closing')
 
+const isOptionalSourceInteger = (value: unknown) =>
+  value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+
 const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
   if (
     !value ||
@@ -105,7 +108,10 @@ const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
     !('instrumentId' in value) ||
     typeof value.instrumentId !== 'string' ||
     !('venue' in value) ||
-    typeof value.venue !== 'string'
+    typeof value.venue !== 'string' ||
+    ('sourceTimeUs' in value && !isOptionalSourceInteger(value.sourceTimeUs)) ||
+    ('sourceSequence' in value && !isOptionalSourceInteger(value.sourceSequence)) ||
+    ('sourceLatestSequence' in value && !isOptionalSourceInteger(value.sourceLatestSequence))
   )
     return false
   if (value.type === 'orderbook') {

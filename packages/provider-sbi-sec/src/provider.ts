@@ -656,6 +656,9 @@ const mapBriskQuoteEvent = (quote: BriskQuote, tradingDate: string): MarketDataS
     instrumentId: quote.code,
     venue: 'XTKS',
     timestamp: new Date().toISOString(),
+    sourceTimeUs: quote.sourceTimeUs,
+    sourceSequence: quote.frame,
+    sourceLatestSequence: quote.maxFrame,
     ...(formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10)
       ? { lastPrice: formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10) }
       : {}),
@@ -741,6 +744,8 @@ const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
   instrumentId: trade.code,
   venue: 'XTKS',
   timestamp: new Date().toISOString(),
+  sourceTimeUs: trade.timeUs,
+  sourceSequence: trade.frame,
   price: formatPrice10(trade.price10) ?? '0',
   quantity: String(trade.quantity),
   side: formatTradeSide(trade.side),
