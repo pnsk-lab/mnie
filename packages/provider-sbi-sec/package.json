@@ -17,6 +17,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./dist/index.mjs"
+    },
+    "./brisk": {
+      "types": "./src/brisk.ts",
+      "import": "./dist/brisk.mjs"
     }
   },
   "publishConfig": {
@@ -25,6 +29,10 @@
       ".": {
         "types": "./dist/index.d.mts",
         "import": "./dist/index.mjs"
+      },
+      "./brisk": {
+        "types": "./dist/brisk.d.mts",
+        "import": "./dist/brisk.mjs"
       }
     },
     "access": "public"
