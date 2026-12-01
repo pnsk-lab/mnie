@@ -119,10 +119,13 @@ test('account and profile SSE share an upstream and filter independently until t
   const abort = new AbortController()
   try {
     const [first, second] = await Promise.all([
-      fixture.app.request(`${fixture.accountPath}?instruments=7203&venues=XTKS&channels=quote`, {
-        headers: fixture.headers,
-        signal: abort.signal,
-      }),
+      fixture.app.request(
+        `${fixture.accountPath}?instruments=7203&venues=XTKS&channels=orderbook`,
+        {
+          headers: fixture.headers,
+          signal: abort.signal,
+        },
+      ),
       fixture.app.request(`${fixture.profilePath}?channels=heartbeat`, {
         headers: fixture.headers,
       }),
@@ -134,17 +137,26 @@ test('account and profile SSE share an upstream and filter independently until t
     expect(fixture.opens()).toBe(1)
     const output = await fixture.source
     const timestamp = '2026-01-05T00:00:00.000Z'
-    const quote = { type: 'quote', timestamp, instrumentId: '7203', venue: 'XTKS' } as const
+    const orders = { quantity: '100', orderCount: '1' }
+    const market = { bid: orders, ask: orders, bidClose: orders, askClose: orders }
+    const book = {
+      type: 'orderbook' as const,
+      timestamp,
+      instrumentId: '7203',
+      venue: 'XTKS',
+      market,
+      levels: [{ ...market, price: '1234.5' }],
+    }
     const heartbeat = { type: 'heartbeat', timestamp } as const
-    output.enqueue({ ...quote, instrumentId: '9984' })
-    output.enqueue({ ...quote, venue: 'XNYS' })
+    output.enqueue({ ...book, instrumentId: '9984' })
+    output.enqueue({ ...book, venue: 'XNYS' })
     output.enqueue(heartbeat)
-    output.enqueue(quote)
+    output.enqueue(book)
     const decoder = new TextDecoder()
     const firstReader = first.body!.getReader()
     const secondReader = second.body!.getReader()
     expect(decoder.decode((await firstReader.read()).value)).toBe(
-      `event: quote\ndata: ${JSON.stringify(quote)}\n\n`,
+      `event: orderbook\ndata: ${JSON.stringify(book)}\n\n`,
     )
     expect(decoder.decode((await secondReader.read()).value)).toBe(
       `event: heartbeat\ndata: ${JSON.stringify(heartbeat)}\n\n`,

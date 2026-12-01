@@ -19,6 +19,7 @@ import type {
   InvestmentPosition,
   InvestmentTrade,
   MarketDataStreamEvent,
+  MarketOrderBookRow,
   MarketDataStreamRequest,
   MarketDataStreams,
   MethodDefinition,
@@ -29,7 +30,13 @@ import type {
   StreamSubscribeOptions,
   Transaction,
 } from '@mnie/types'
-import type { BriskQuote, BriskTrade } from './brisk/protocol'
+import type {
+  BriskBoard,
+  BriskBoardOrders,
+  BriskBoardRow,
+  BriskQuote,
+  BriskTrade,
+} from './brisk/protocol'
 import type { BriskRealtimeConnectOptions, BriskRealtimeConnection } from './brisk/realtime'
 import { connectRealtimeForClient } from './methods'
 import type { SbiClientMethods } from './methods/types'
@@ -568,6 +575,10 @@ export interface CreateProviderFromClientOptions {
 
 const formatPrice10 = (price10: number | null | undefined): string | undefined => {
   if (price10 === null || price10 === undefined || price10 <= 0) return undefined
+  return formatPriceTenths(price10)
+}
+
+const formatPriceTenths = (price10: number): string => {
   const whole = Math.trunc(price10 / 10)
   const frac = Math.abs(price10 % 10)
   return frac === 0 ? String(whole) : `${whole}.${frac}`
@@ -594,6 +605,30 @@ const mapBriskQuoteEvent = (quote: BriskQuote): MarketDataStreamEvent => ({
   ...(formatPrice10(quote.lowPrice10) ? { lowPrice: formatPrice10(quote.lowPrice10) } : {}),
   ...(quote.projectedVolume > 0 ? { volume: String(quote.projectedVolume) } : {}),
   ...(quote.isLastPricePredicted ? { isPredicted: true } : {}),
+})
+
+const mapBoardOrders = ({ quantity, orderCount }: BriskBoardOrders) => ({
+  quantity: String(quantity),
+  orderCount: String(orderCount),
+})
+
+const mapBoardRow = ({ bid, ask, bidClose, askClose }: BriskBoardRow): MarketOrderBookRow => ({
+  bid: mapBoardOrders(bid),
+  ask: mapBoardOrders(ask),
+  bidClose: mapBoardOrders(bidClose),
+  askClose: mapBoardOrders(askClose),
+})
+
+const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStreamEvent => ({
+  type: 'orderbook',
+  instrumentId: code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  market: mapBoardRow(book.market),
+  levels: book.levels.map(({ price10, ...row }) => ({
+    ...mapBoardRow(row),
+    price: formatPriceTenths(price10),
+  })),
 })
 
 const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
@@ -1315,6 +1350,12 @@ export const createProviderFromClient = (
           liveOnly: true,
           signal,
           onQuote: (quote) => push(mapBriskQuoteEvent(quote)),
+          ...(!channels || channels.has('orderbook')
+            ? {
+                onOrderBook: (code: string, book: BriskBoard) =>
+                  push(mapBriskOrderBookEvent(code, book)),
+              }
+            : {}),
           onTrade: (trade) => push(mapBriskTradeEvent(trade)),
           onHeartbeat: (serverTimeNanoseconds) =>
             push({

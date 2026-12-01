@@ -747,7 +747,37 @@ export interface MarketDataStreamInstrument {
   venue?: string
 }
 
-export type MarketDataStreamChannel = 'quote' | 'trade' | 'status' | 'heartbeat'
+export type MarketDataStreamChannel = 'quote' | 'trade' | 'orderbook' | 'status' | 'heartbeat'
+
+export interface MarketOrderBookOrders {
+  /** Share quantity as a decimal integer string. */
+  quantity: string
+  /** Number of orders as a decimal integer string. */
+  orderCount: string
+}
+
+export interface MarketOrderBookRow {
+  bid: MarketOrderBookOrders
+  ask: MarketOrderBookOrders
+  /** Buy orders conditional on the close. */
+  bidClose: MarketOrderBookOrders
+  /** Sell orders conditional on the close. */
+  askClose: MarketOrderBookOrders
+}
+
+export interface MarketOrderBookLevel extends MarketOrderBookRow {
+  price: string
+}
+
+export interface MarketOrderBookEvent {
+  type: 'orderbook'
+  instrumentId: string
+  venue: string
+  timestamp: string
+  market: MarketOrderBookRow
+  /** Full snapshot of price levels with orders. */
+  levels: MarketOrderBookLevel[]
+}
 
 export interface MarketDataStreamRequest {
   /** Instruments to subscribe to. Omit to receive the provider's default universe. */
@@ -757,6 +787,7 @@ export interface MarketDataStreamRequest {
 }
 
 export type MarketDataStreamEvent =
+  | MarketOrderBookEvent
   | {
       type: 'quote'
       instrumentId: string

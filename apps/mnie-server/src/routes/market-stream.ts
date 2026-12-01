@@ -12,7 +12,7 @@ import { getVirtualAccountTarget } from '../virtual-accounts'
 const filters = z
   .object({
     instruments: z.array(z.string().min(1)).optional(),
-    channels: z.array(z.enum(['quote', 'trade', 'status', 'heartbeat'])).optional(),
+    channels: z.array(z.enum(['quote', 'trade', 'orderbook', 'status', 'heartbeat'])).optional(),
     venues: z.array(z.string()).optional(),
   })
   .refine(

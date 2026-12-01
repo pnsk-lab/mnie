@@ -1,7 +1,13 @@
 import { BriskNativeDecoder } from './native-decoder'
 import WebSocket from 'ws'
 import type { SbiSession } from '../types'
-import type { BriskMasterIssue, BriskQuote, BriskScheduleInfo, BriskTrade } from './protocol'
+import type {
+  BriskBoard,
+  BriskMasterIssue,
+  BriskQuote,
+  BriskScheduleInfo,
+  BriskTrade,
+} from './protocol'
 import { ensureBriskSession } from '../methods/index'
 
 export interface BriskRealtimeConnectOptions {
@@ -11,6 +17,7 @@ export interface BriskRealtimeConnectOptions {
   retainQuoteHistory?: boolean
   liveOnly?: boolean
   onQuote?: (quote: BriskQuote) => void
+  onOrderBook?: (code: string, book: BriskBoard) => void
   onTrade?: (trade: BriskTrade) => void
   onHeartbeat?: (serverTimeNanoseconds: bigint) => void
   /** Called when a control record updates an issue’s price limits. */
@@ -250,14 +257,19 @@ export class BriskRealtimeConnection {
       protocolVersion,
       masterIssueCount: decoder.master.length,
     }
+    const emitIssue = (issue: BriskMasterIssue) => {
+      options.onQuote?.(decoder.quote(issue.issueId))
+      options.onOrderBook?.(issue.code, decoder.orderBook(issue.issueId))
+    }
+
     const emitInitial = () => {
       if (options.onTrade && !options.liveOnly) {
         for (const trade of decoder.history(selectedIssueIds)) options.onTrade(trade)
       }
-      if (options.onQuote) {
+      if (options.onQuote || options.onOrderBook) {
         for (const issue of decoder.master) {
           if (selectedIssueIds && !selectedIssueIds.has(issue.issueId)) continue
-          options.onQuote(decoder.quote(issue.issueId))
+          emitIssue(issue)
         }
       }
     }
@@ -310,11 +322,13 @@ export class BriskRealtimeConnection {
       const emitTrades = () => {
         for (const trade of decoder.trades(selectedIssueIds)) options.onTrade?.(trade)
       }
-      const emitChangedQuotes = () => {
+      const emitChangedIssues = () => {
         for (const issueId of decoder.changed()) {
           if (selectedIssueIds && !selectedIssueIds.has(issueId)) continue
           try {
-            options.onQuote?.(decoder.quote(issueId))
+            const issue = decoder.master[issueId]
+            if (!issue) throw new Error(`issue ID ${issueId} is not in the BRiSK master`)
+            emitIssue(issue)
           } catch (error) {
             options.onError?.(error instanceof Error ? error : new Error(String(error)))
           }
@@ -370,7 +384,7 @@ export class BriskRealtimeConnection {
             clearTimeout(frameTableTimeout)
             void start()
           } else if (readyForUpdates) {
-            emitChangedQuotes()
+            emitChangedIssues()
             emitTrades()
           }
         } catch (error) {

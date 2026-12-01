@@ -128,6 +128,7 @@ test('initializes a finished session from the snapshot without a socket URL', as
   vi.stubGlobal('fetch', fetchMock)
   try {
     const onQuote = vi.fn()
+    const onOrderBook = vi.fn()
     const onMarketFinished = vi.fn()
     const connection = await BriskRealtimeConnection.connect(
       {
@@ -140,13 +141,14 @@ test('initializes a finished session from the snapshot without a socket URL', as
           },
         },
       } as Parameters<typeof BriskRealtimeConnection.connect>[0],
-      { onQuote, onMarketFinished },
+      { onQuote, onOrderBook, onMarketFinished },
     )
 
     expect(connection.sessionDone).toBe(true)
     expect(connection.marketTimeUs).toBe(30)
     expect(connection.quote('1301')).toMatchObject({ frame: 7 })
     expect(onQuote).toHaveBeenCalledTimes(1)
+    expect(onOrderBook).toHaveBeenCalledExactlyOnceWith('1301', connection.orderBook('1301'))
     expect(onMarketFinished).toHaveBeenCalledTimes(1)
     expect(await connection.closed).toEqual({ code: 1000, reason: '' })
     expect(fetchMock).toHaveBeenCalledTimes(4)

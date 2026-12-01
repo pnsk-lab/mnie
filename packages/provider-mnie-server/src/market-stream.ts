@@ -7,6 +7,36 @@ import type {
 const optionalStrings = (value: Record<string, unknown>, keys: string[]) =>
   keys.every((key) => value[key] === undefined || typeof value[key] === 'string')
 
+const isOrderBookOrders = (value: unknown) =>
+  value !== null &&
+  typeof value === 'object' &&
+  'quantity' in value &&
+  typeof value.quantity === 'string' &&
+  /^-?\d+$/u.test(value.quantity) &&
+  'orderCount' in value &&
+  typeof value.orderCount === 'string' &&
+  /^\d+$/u.test(value.orderCount)
+
+const isOrderBookRow = (value: unknown) =>
+  value !== null &&
+  typeof value === 'object' &&
+  'bid' in value &&
+  isOrderBookOrders(value.bid) &&
+  'ask' in value &&
+  isOrderBookOrders(value.ask) &&
+  'bidClose' in value &&
+  isOrderBookOrders(value.bidClose) &&
+  'askClose' in value &&
+  isOrderBookOrders(value.askClose)
+
+const isOrderBookLevel = (value: unknown) =>
+  value !== null &&
+  typeof value === 'object' &&
+  'price' in value &&
+  typeof value.price === 'string' &&
+  /^\d+(?:\.\d+)?$/u.test(value.price) &&
+  isOrderBookRow(value)
+
 const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
   if (
     !value ||
@@ -32,6 +62,15 @@ const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
     typeof value.venue !== 'string'
   )
     return false
+  if (value.type === 'orderbook') {
+    return (
+      'market' in value &&
+      isOrderBookRow(value.market) &&
+      'levels' in value &&
+      Array.isArray(value.levels) &&
+      value.levels.every(isOrderBookLevel)
+    )
+  }
   if (value.type === 'quote') {
     return (
       optionalStrings(value, [

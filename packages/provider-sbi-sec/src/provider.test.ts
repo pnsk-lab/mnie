@@ -889,7 +889,7 @@ test('market subscriptions normalize events, filter channels and venues, and abo
       { instrumentId: '7203', venue: 'XTKS' },
       { instrumentId: '9984', venue: 'XNYS' },
     ],
-    channels: ['quote', 'trade', 'status'],
+    channels: ['quote', 'trade', 'orderbook', 'status'],
   })[Symbol.asyncIterator]()
   const starting = iterator.next()
   const options = await subscription.promise
@@ -915,6 +915,40 @@ test('market subscriptions normalize events, filter channels and venues, and abo
     price: '1234.5',
     quantity: '100',
     side: 'buy',
+  })
+  const row = {
+    bid: { quantity: 9007199254740993n, orderCount: 7n },
+    ask: { quantity: 200n, orderCount: 3n },
+    bidClose: { quantity: 300n, orderCount: 4n },
+    askClose: { quantity: 400n, orderCount: 5n },
+  }
+  const book = {
+    frame: 5,
+    market: row,
+    levels: [
+      { ...row, price10: 12345 },
+      { ...row, price10: 12340 },
+    ],
+  }
+  const expectedRow = {
+    bid: { quantity: '9007199254740993', orderCount: '7' },
+    ask: { quantity: '200', orderCount: '3' },
+    bidClose: { quantity: '300', orderCount: '4' },
+    askClose: { quantity: '400', orderCount: '5' },
+  }
+  expect(options.onOrderBook).toBeDefined()
+  options.onOrderBook?.('9984', book)
+  options.onOrderBook?.('7203', book)
+  expect((await iterator.next()).value).toEqual({
+    type: 'orderbook',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    market: expectedRow,
+    levels: [
+      { ...expectedRow, price: '1234.5' },
+      { ...expectedRow, price: '1234' },
+    ],
   })
   // The adapter consumes quote fields from the transport, including its predicted price.
   options.onQuote?.({
