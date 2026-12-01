@@ -117,6 +117,20 @@ const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
       value.levels.every(isOrderBookLevel)
     )
   }
+  if (value.type === 'instrument_master' || value.type === 'price_limits') {
+    return (
+      optionalStrings(value, ['referencePrice', 'upperLimitPrice', 'lowerLimitPrice']) &&
+      (value.type === 'price_limits' ||
+        ('name' in value &&
+          typeof value.name === 'string' &&
+          'tickType' in value &&
+          typeof value.tickType === 'string' &&
+          (!('lotSize' in value) ||
+            (typeof value.lotSize === 'number' &&
+              Number.isSafeInteger(value.lotSize) &&
+              value.lotSize >= 0))))
+    )
+  }
   if (value.type === 'quote') {
     return (
       optionalStrings(value, [

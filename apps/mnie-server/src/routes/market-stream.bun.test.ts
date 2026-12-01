@@ -244,3 +244,69 @@ test('a disconnected HTTP client releases its market stream', async () => {
     await fixture.close()
   }
 })
+
+test('SSE replays the current master to late subscribers and streams subsequent changes', async () => {
+  const fixture = await setup()
+  try {
+    const options = { headers: fixture.headers }
+    const filters = '?channels=instrument_master,price_limits&instruments=7203&venues=XTKS'
+    const first = await fixture.app.request(fixture.profilePath + filters, options)
+    expect(first.status).toBe(200)
+    const firstReader = first.body!.getReader()
+    const source = await fixture.source
+    const timestamp = '2026-01-05T00:00:00.000Z'
+    const master = {
+      type: 'instrument_master',
+      instrumentId: '7203',
+      venue: 'XTKS',
+      timestamp,
+      name: '銘柄名',
+      tickType: '3',
+      lotSize: 100,
+      lowerLimitPrice: '1000',
+      upperLimitPrice: '1500',
+    } as const
+    const limits = {
+      type: 'price_limits',
+      instrumentId: master.instrumentId,
+      venue: master.venue,
+      timestamp: '2026-01-05T00:01:00.000Z',
+      upperLimitPrice: '1600.5',
+    } as const
+    const decoder = new TextDecoder()
+    const read = async (reader: typeof firstReader) => decoder.decode((await reader.read()).value)
+    source.enqueue({ ...master, venue: 'XNYS' })
+    source.enqueue(master)
+    source.enqueue(limits)
+    expect(await read(firstReader)).toBe(
+      `event: instrument_master\ndata: ${JSON.stringify(master)}\n\n`,
+    )
+    expect(await read(firstReader)).toBe(`event: price_limits\ndata: ${JSON.stringify(limits)}\n\n`)
+
+    const late = await fixture.app.request(fixture.accountPath + filters, options)
+    expect(late.status).toBe(200)
+    expect(fixture.opens()).toBe(1)
+    const lateReader = late.body!.getReader()
+    const replay = await read(lateReader)
+    expect(replay.split('\n').filter(Boolean)).toHaveLength(2)
+    expect(JSON.parse(replay.split('\n')[1]!.slice('data: '.length))).toEqual({
+      type: 'instrument_master',
+      instrumentId: master.instrumentId,
+      venue: master.venue,
+      timestamp: limits.timestamp,
+      name: master.name,
+      tickType: master.tickType,
+      lotSize: master.lotSize,
+      upperLimitPrice: limits.upperLimitPrice,
+    })
+    const updatedLimits = { ...limits, upperLimitPrice: '1700' }
+    source.enqueue(updatedLimits)
+    expect(await read(lateReader)).toBe(
+      `event: price_limits\ndata: ${JSON.stringify(updatedLimits)}\n\n`,
+    )
+    await firstReader.cancel()
+    await lateReader.cancel()
+  } finally {
+    await fixture.close()
+  }
+})

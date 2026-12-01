@@ -889,7 +889,7 @@ test('market subscriptions normalize events, filter channels and venues, and abo
       { instrumentId: '7203', venue: 'XTKS' },
       { instrumentId: '9984', venue: 'XNYS' },
     ],
-    channels: ['quote', 'trade', 'orderbook', 'status'],
+    channels: ['quote', 'trade', 'orderbook', 'status', 'instrument_master', 'price_limits'],
   })[Symbol.asyncIterator]()
   const starting = iterator.next()
   const options = await subscription.promise
@@ -1044,6 +1044,46 @@ test('market subscriptions normalize events, filter channels and venues, and abo
   ]) {
     expect(continuous).not.toHaveProperty(key)
   }
+  const issue = {
+    issueId: 1,
+    code: '7203',
+    tickType: 3,
+    basePrice10: 12345,
+    limitUp10: 15000,
+    limitDown10: 10000,
+    lotSize: 100,
+    issueType: 1,
+    name: '銘柄名',
+  }
+  options.onMasterIssue?.(issue)
+  options.onPriceLimits?.({ ...issue, limitUp10: 16000 })
+  options.onIssueAdded?.({ ...issue, code: '9984' })
+  options.onIssueAdded?.({ ...issue, name: '追加銘柄' })
+  expect((await iterator.next()).value).toEqual({
+    type: 'instrument_master',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    referencePrice: '1234.5',
+    upperLimitPrice: '1500',
+    lowerLimitPrice: '1000',
+    name: '銘柄名',
+    lotSize: 100,
+    tickType: '3',
+  })
+  expect((await iterator.next()).value).toEqual({
+    type: 'price_limits',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    referencePrice: '1234.5',
+    upperLimitPrice: '1600',
+    lowerLimitPrice: '1000',
+  })
+  expect((await iterator.next()).value).toMatchObject({
+    type: 'instrument_master',
+    name: '追加銘柄',
+  })
   const waiting = iterator.next()
   await provider.close()
   expect(await waiting).toMatchObject({ done: true })

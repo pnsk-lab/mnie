@@ -312,6 +312,20 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
     market,
     levels: [{ ...market, price: '1234.5' }],
   }
+  const limits = {
+    type: 'price_limits',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp,
+    upperLimitPrice: '1500.5',
+  }
+  const master = {
+    ...limits,
+    type: 'instrument_master',
+    name: '銘柄名',
+    tickType: '3',
+    lotSize: 100,
+  }
   const fetchStream = vi.fn(
     async (_url: URL, _init: RequestInit) =>
       new Response(
@@ -322,6 +336,8 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
               `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}"}\r`,
               `\n\r\nevent: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
               `event: orderbook\ndata: ${JSON.stringify(book)}\n\n`,
+              `event: instrument_master\ndata: ${JSON.stringify(master)}\n\n`,
+              `event: price_limits\ndata: ${JSON.stringify(limits)}\n\n`,
             ])
               output.enqueue(encoder.encode(chunk))
           },
@@ -343,7 +359,7 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
       'investments.market.stream',
       {
         instruments: [{ instrumentId: '7203', venue: 'XTKS' }],
-        channels: ['quote', 'heartbeat', 'orderbook'],
+        channels: ['quote', 'heartbeat', 'orderbook', 'instrument_master', 'price_limits'],
       },
       { signal: abort.signal },
     )[Symbol.asyncIterator]()
@@ -355,12 +371,14 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
     })
     expect((await iterator.next()).value).toEqual({ type: 'heartbeat', timestamp })
     expect((await iterator.next()).value).toEqual(book)
+    expect((await iterator.next()).value).toEqual(master)
+    expect((await iterator.next()).value).toEqual(limits)
     const [url, init] = fetchStream.mock.calls[0]!
     expect(url.pathname).toBe('/api/v1/accounts/a%2Fb/market/stream')
     expect(Object.fromEntries(url.searchParams)).toEqual({
       instruments: '7203',
       venues: 'XTKS',
-      channels: 'quote,heartbeat,orderbook',
+      channels: 'quote,heartbeat,orderbook,instrument_master,price_limits',
     })
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token')
     const pending = iterator.next()

@@ -747,7 +747,17 @@ export interface MarketDataStreamInstrument {
   venue?: string
 }
 
-export type MarketDataStreamChannel = 'quote' | 'trade' | 'orderbook' | 'status' | 'heartbeat'
+export const marketDataStreamChannels = [
+  'quote',
+  'trade',
+  'orderbook',
+  'status',
+  'heartbeat',
+  'instrument_master',
+  'price_limits',
+] as const
+
+export type MarketDataStreamChannel = (typeof marketDataStreamChannels)[number]
 
 export interface MarketOrderBookOrders {
   /** Share quantity as a decimal integer string. */
@@ -779,6 +789,13 @@ export interface MarketOrderBookEvent {
   levels: MarketOrderBookLevel[]
 }
 
+export interface MarketDataPriceLimits {
+  /** Decimal prices in the instrument's trading currency. Omitted when unavailable. */
+  referencePrice?: string
+  upperLimitPrice?: string
+  lowerLimitPrice?: string
+}
+
 export interface MarketDataStreamRequest {
   /** Instruments to subscribe to. Omit to receive the provider's default universe. */
   instruments?: MarketDataStreamInstrument[]
@@ -799,6 +816,25 @@ export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afte
 
 export type MarketDataStreamEvent =
   | MarketOrderBookEvent
+  | (MarketDataPriceLimits & {
+      /** Current master record, emitted at subscription or when an instrument is added. */
+      type: 'instrument_master'
+      instrumentId: string
+      venue: string
+      timestamp: string
+      name: string
+      /** Number of units per trading lot, when available. */
+      lotSize?: number
+      /** Venue-specific identifier for the tick-size schedule. */
+      tickType: string
+    })
+  | (MarketDataPriceLimits & {
+      /** Replacement of the instrument's reference price and daily price limits. */
+      type: 'price_limits'
+      instrumentId: string
+      venue: string
+      timestamp: string
+    })
   | {
       type: 'quote'
       instrumentId: string

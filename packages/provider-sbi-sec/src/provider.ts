@@ -37,6 +37,7 @@ import type {
   BriskBoard,
   BriskBoardOrders,
   BriskBoardRow,
+  BriskMasterIssue,
   BriskQuote,
   BriskTrade,
 } from './brisk/protocol'
@@ -704,6 +705,23 @@ const mapBoardRow = ({ bid, ask, bidClose, askClose }: BriskBoardRow): MarketOrd
   ask: mapBoardOrders(ask),
   bidClose: mapBoardOrders(bidClose),
   askClose: mapBoardOrders(askClose),
+})
+
+const mapBriskPriceLimits = (issue: BriskMasterIssue) => ({
+  instrumentId: issue.code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  referencePrice: formatPrice10(issue.basePrice10),
+  upperLimitPrice: formatPrice10(issue.limitUp10),
+  lowerLimitPrice: formatPrice10(issue.limitDown10),
+})
+
+const mapBriskMasterEvent = (issue: BriskMasterIssue): MarketDataStreamEvent => ({
+  type: 'instrument_master',
+  ...mapBriskPriceLimits(issue),
+  name: issue.name,
+  ...(Number.isSafeInteger(issue.lotSize) && issue.lotSize >= 0 ? { lotSize: issue.lotSize } : {}),
+  tickType: String(issue.tickType),
 })
 
 const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStreamEvent => ({
@@ -1436,6 +1454,12 @@ export const createProviderFromClient = (
           ...(issueCodes?.length ? { issueCodes } : {}),
           liveOnly: true,
           signal,
+          onMasterIssue:
+            !channels || channels.has('instrument_master')
+              ? (issue) => push(mapBriskMasterEvent(issue))
+              : undefined,
+          onIssueAdded: (issue) => push(mapBriskMasterEvent(issue)),
+          onPriceLimits: (issue) => push({ type: 'price_limits', ...mapBriskPriceLimits(issue) }),
           onQuote: (quote, tradingDate) => push(mapBriskQuoteEvent(quote, tradingDate)),
           ...(!channels || channels.has('orderbook')
             ? {

@@ -16,6 +16,7 @@ export interface BriskRealtimeConnectOptions {
   /** Keep snapshot and live updates for quote lookups by frame. */
   retainQuoteHistory?: boolean
   liveOnly?: boolean
+  onMasterIssue?: (issue: BriskMasterIssue) => void
   onQuote?: (quote: BriskQuote, tradingDate: string) => void
   onOrderBook?: (code: string, book: BriskBoard) => void
   onTrade?: (trade: BriskTrade) => void
@@ -250,6 +251,13 @@ export class BriskRealtimeConnection {
           }),
         )
       : undefined
+
+    if (options.onMasterIssue) {
+      for (const issue of decoder.master) {
+        if (selectedIssueIds && !selectedIssueIds.has(issue.issueId)) continue
+        options.onMasterIssue({ ...issue })
+      }
+    }
 
     const boot = {
       tradingDate: app.date,
