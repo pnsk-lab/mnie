@@ -3,7 +3,6 @@ import type {
   AccountAssetsValuations,
   AccountType,
   Board,
-  BriskSession,
   BuyingPower,
   CashPositionList,
   ChartPeriod,
@@ -45,7 +44,6 @@ import type {
   Watchlist,
 } from './types'
 import type { IncrementalPageRequest, Transaction } from '@mnie/types'
-import type { BriskRealtimeConnectOptions, BriskRealtimeConnection } from './brisk/realtime'
 
 export interface PagingOptions {
   /** Start index for the result list. Defaults to the first item when omitted. */
@@ -588,20 +586,11 @@ export interface ProfitLossOptions {
   market?: MarketCode
 }
 
-export interface SbiClientMethodSessionBrisk {
-  /** Establishes or returns the cached BRiSK web session. */
-  establish(): Promise<BriskSession>
-  /** Connects to the BRiSK realtime WebSocket and waits until the initial market state is ready. */
-  connectRealtime(options?: BriskRealtimeConnectOptions): Promise<BriskRealtimeConnection>
-}
-
 export interface SbiClientMethodSession {
   /** Returns the current authenticated session profile. */
   profile(): Promise<AccountProfile>
   /** Exports every authenticated session value as a JSON-serializable object. */
   export(): Promise<SbiSession>
-  /** Methods for the BRiSK web session. */
-  brisk: SbiClientMethodSessionBrisk
 }
 
 export interface SbiClientMethodAccountPower {
@@ -855,7 +844,6 @@ interface MnieOperationDefinition<Request, Response> {
 /** The complete contract for every high-level Mnie SDK operation. */
 export interface MnieOperationMap {
   'session.profile': MnieOperationDefinition<{}, AccountProfile>
-  'session.brisk.establish': MnieOperationDefinition<{}, BriskSession>
   'account.profile': MnieOperationDefinition<{}, AccountProfile>
   'account.assets.current': MnieOperationDefinition<{}, AccountAssetsValuations>
   'account.power.buyingPower': MnieOperationDefinition<AccountPowerOptions, BuyingPower>

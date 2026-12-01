@@ -2,6 +2,8 @@ import type {
   AvailabilityCheckResult,
   Capability,
   FinancialProvider,
+  MarketDataStreamRequest,
+  StreamSubscribeOptions,
   MethodAvailability,
   MethodAvailabilityRequest,
   MethodMap,
@@ -16,6 +18,7 @@ import type {
   ProviderDescriptor,
   PublicFinancialAccount,
 } from '@mnie/types'
+import { subscribeMarketStream } from './market-stream'
 
 export type { MnieClient }
 export type MnieProfileConnection = ProfileConnection
@@ -236,6 +239,8 @@ const scopedProxy = (
   rpc: RpcTransport,
   selector: { account: string } | { profile: string },
   namespace: 'account' | 'profile',
+  options: ConnectMnieOptions,
+  clientSignal: AbortSignal,
   descriptor: ProviderDescriptor = { id: 'remote', name: 'Remote provider' },
 ): FinancialProvider<MethodMap> => {
   const selectorKey = namespace === 'account' ? 'account' : 'profile'
@@ -243,6 +248,8 @@ const scopedProxy = (
     selectorKey === 'account'
       ? (selector as { account: string }).account
       : (selector as { profile: string }).profile
+  const lifetime = new AbortController()
+  const signal = AbortSignal.any([lifetime.signal, clientSignal])
   return new Proxy({} as FinancialProvider<MethodMap>, {
     get(_target, property) {
       if (property === 'descriptor') return descriptor
@@ -286,7 +293,23 @@ const scopedProxy = (
         return () => {
           throw new Error('remote sessions cannot be exported')
         }
-      if (property === 'close') return () => {}
+      if (property === 'streams') return () => ['investments.market.stream']
+      if (property === 'subscribe') {
+        return (
+          name: string,
+          request: MarketDataStreamRequest,
+          subscription?: StreamSubscribeOptions,
+        ) => {
+          if (name !== 'investments.market.stream')
+            throw new Error(`unsupported Mnie stream: ${name}`)
+          const url = new URL(
+            `/api/v1/${namespace}s/${encodeURIComponent(selectorValue)}/market/stream`,
+            asOrigin(options.baseURL),
+          )
+          return subscribeMarketStream(url, options.token, request, signal, subscription)
+        }
+      }
+      if (property === 'close') return () => lifetime.abort()
       return undefined
     },
   })
@@ -303,6 +326,7 @@ export const connectMnie = async (options: ConnectMnieOptions): Promise<MnieClie
     rpc.call(method, params ?? {}) as Promise<
       MethodResponse<MnieMethods, Name>
     >) as MnieClient['call']
+  const lifetime = new AbortController()
   const client: MnieClient = {
     methods: () => rpc.call('rpc.methods') as Promise<readonly string[]>,
     call,
@@ -312,8 +336,10 @@ export const connectMnie = async (options: ConnectMnieOptions): Promise<MnieClie
           accounts: PublicFinancialAccount[]
         }
       ).accounts,
-    account: (accountId) => scopedProxy(rpc, { account: accountId }, 'account'),
-    profile: (profileId) => scopedProxy(rpc, { profile: profileId }, 'profile'),
+    account: (accountId) =>
+      scopedProxy(rpc, { account: accountId }, 'account', options, lifetime.signal),
+    profile: (profileId) =>
+      scopedProxy(rpc, { profile: profileId }, 'profile', options, lifetime.signal),
     connectProfile: (profileId) =>
       rpc.call('admin.profiles.connect', { profileId }) as Promise<ProfileConnection>,
     completeProfileConnection: (profileId, interactionId) =>
@@ -323,7 +349,10 @@ export const connectMnie = async (options: ConnectMnieOptions): Promise<MnieClie
       }) as Promise<ProfileConnection>,
     syncProfile: (profileId) =>
       rpc.call('admin.profiles.sync', { profileId }) as Promise<ProfileSyncResult>,
-    close: () => rpc.close(),
+    close: () => {
+      lifetime.abort()
+      rpc.close()
+    },
   }
   try {
     await client.methods()

@@ -9,6 +9,7 @@ export interface BriskRealtimeConnectOptions {
   issueCodes?: string[]
   /** Keep snapshot and live updates for quote lookups by frame. */
   retainQuoteHistory?: boolean
+  liveOnly?: boolean
   onQuote?: (quote: BriskQuote) => void
   onTrade?: (trade: BriskTrade) => void
   onHeartbeat?: (serverTimeNanoseconds: bigint) => void
@@ -183,6 +184,7 @@ export class BriskRealtimeConnection {
       signal,
     )
     const finished = app.session_status === 'done'
+    if (finished && options.liveOnly) throw new Error('BRiSK market session has finished')
     if (!finished && (app.session_status !== 'running' || !app.ws_url)) {
       throw new Error(
         `BRiSK realtime session is not running (date ${app.date}, status ${app.session_status ?? 'none'})`,
@@ -249,7 +251,7 @@ export class BriskRealtimeConnection {
       masterIssueCount: decoder.master.length,
     }
     const emitInitial = () => {
-      if (options.onTrade) {
+      if (options.onTrade && !options.liveOnly) {
         for (const trade of decoder.history(selectedIssueIds)) options.onTrade(trade)
       }
       if (options.onQuote) {

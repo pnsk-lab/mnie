@@ -18,10 +18,20 @@ import type {
   InvestmentOrderRules,
   InvestmentPosition,
   InvestmentTrade,
+  MarketDataStreamEvent,
+  MarketDataStreamRequest,
+  MarketDataStreams,
   MethodDefinition,
   Page,
+  StreamEvent,
+  StreamName,
+  StreamRequest,
+  StreamSubscribeOptions,
   Transaction,
 } from '@mnie/types'
+import type { BriskQuote, BriskTrade } from './brisk/protocol'
+import type { BriskRealtimeConnectOptions, BriskRealtimeConnection } from './brisk/realtime'
+import { connectRealtimeForClient } from './methods'
 import type { SbiClientMethods } from './methods/types'
 import type {
   CashOrderOptions,
@@ -544,15 +554,62 @@ const withOrderEffects = (order: InvestmentOrder, source: Order): InvestmentOrde
 const matchesOrderId = (order: Order, orderId: string) =>
   order.id === orderId || order.orderSubNo === orderId || order.orderNumber === orderId
 
+export type SbiSecStreams = MarketDataStreams
+
 /**
  * Adapts SBI Securities' transport implementation to the provider-neutral
  * financial API. SBI-specific methods deliberately remain internal here.
  */
-export interface SbiSecProvider extends FinancialProvider<SbiSecOperations> {
-  connectBriskRealtime: SbiClientMethods['session']['brisk']['connectRealtime']
+export type SbiSecProvider = FinancialProvider<SbiSecOperations, SbiSecStreams>
+
+export interface CreateProviderFromClientOptions {
+  connectRealtime?: (options?: BriskRealtimeConnectOptions) => Promise<BriskRealtimeConnection>
 }
 
-export const createProviderFromClient = (client: SbiClientMethods): SbiSecProvider => {
+const formatPrice10 = (price10: number | null | undefined): string | undefined => {
+  if (price10 === null || price10 === undefined || price10 <= 0) return undefined
+  const whole = Math.trunc(price10 / 10)
+  const frac = Math.abs(price10 % 10)
+  return frac === 0 ? String(whole) : `${whole}.${frac}`
+}
+
+const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
+  if (side === 1) return 'buy'
+  if (side === 2) return 'sell'
+  return 'unknown'
+}
+
+const mapBriskQuoteEvent = (quote: BriskQuote): MarketDataStreamEvent => ({
+  type: 'quote',
+  instrumentId: quote.code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  ...(formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10)
+    ? { lastPrice: formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10) }
+    : {}),
+  ...(formatPrice10(quote.bidPrice10) ? { bidPrice: formatPrice10(quote.bidPrice10) } : {}),
+  ...(formatPrice10(quote.askPrice10) ? { askPrice: formatPrice10(quote.askPrice10) } : {}),
+  ...(formatPrice10(quote.openPrice10) ? { openPrice: formatPrice10(quote.openPrice10) } : {}),
+  ...(formatPrice10(quote.highPrice10) ? { highPrice: formatPrice10(quote.highPrice10) } : {}),
+  ...(formatPrice10(quote.lowPrice10) ? { lowPrice: formatPrice10(quote.lowPrice10) } : {}),
+  ...(quote.projectedVolume > 0 ? { volume: String(quote.projectedVolume) } : {}),
+  ...(quote.isLastPricePredicted ? { isPredicted: true } : {}),
+})
+
+const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
+  type: 'trade',
+  instrumentId: trade.code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  price: formatPrice10(trade.price10) ?? '0',
+  quantity: String(trade.quantity),
+  side: formatTradeSide(trade.side),
+})
+
+export const createProviderFromClient = (
+  client: SbiClientMethods,
+  providerOptions: CreateProviderFromClientOptions = {},
+): SbiSecProvider => {
   const briskLifetime = new AbortController()
   const briskConnections = new Set<Promise<unknown>>()
   const projectedChanges = new Map<string, FinancialAssetChange[]>()
@@ -590,7 +647,9 @@ export const createProviderFromClient = (client: SbiClientMethods): SbiSecProvid
       'transactions:read',
       'investments:read',
       'investments:trade',
+      'market-data:stream',
     ],
+    streams: () => ['investments.market.stream'],
     methods: () => [
       'accounts.list',
       'balances.list',
@@ -1205,19 +1264,137 @@ export const createProviderFromClient = (client: SbiClientMethods): SbiSecProvid
       }
       throw new Error(`unsupported SBI Securities operation: ${name}`)
     },
-    connectBriskRealtime: async (options) => {
-      const signal = options?.signal
-        ? AbortSignal.any([briskLifetime.signal, options.signal])
-        : briskLifetime.signal
-      signal.throwIfAborted()
-      const connecting = client.session.brisk.connectRealtime({ ...options, signal })
-      const lifetime = connecting.then(
-        (connection) => connection.closed,
-        () => undefined,
-      )
-      briskConnections.add(lifetime)
-      void lifetime.then(() => briskConnections.delete(lifetime))
-      return connecting
+    subscribe: <Name extends StreamName<SbiSecStreams>>(
+      name: Name,
+      request: StreamRequest<SbiSecStreams, Name>,
+      options?: StreamSubscribeOptions,
+    ): AsyncIterable<StreamEvent<SbiSecStreams, Name>> => {
+      if (name !== 'investments.market.stream') {
+        throw new Error(`unsupported SBI Securities stream: ${name}`)
+      }
+      const streamRequest = request as MarketDataStreamRequest
+      const channels = streamRequest.channels ? new Set(streamRequest.channels) : null
+      const issueCodes = streamRequest.instruments
+        ?.filter(({ venue }) => venue === undefined || venue === 'XTKS')
+        .map(({ instrumentId }) => instrumentId)
+      const selected = issueCodes && new Set(issueCodes)
+      const connectRealtime =
+        providerOptions.connectRealtime ??
+        ((connectOptions?: BriskRealtimeConnectOptions) =>
+          connectRealtimeForClient(client, connectOptions))
+
+      const generator = async function* (
+        streamController: AbortController,
+      ): AsyncGenerator<MarketDataStreamEvent, void, void> {
+        const signal = options?.signal
+          ? AbortSignal.any([briskLifetime.signal, options.signal, streamController.signal])
+          : AbortSignal.any([briskLifetime.signal, streamController.signal])
+        signal.throwIfAborted()
+
+        const queue: MarketDataStreamEvent[] = []
+        let failure: Error | null = null
+        let closed = false
+        let notify: (() => void) | null = null
+
+        const wake = () => {
+          const resolve = notify
+          notify = null
+          resolve?.()
+        }
+
+        const push = (event: MarketDataStreamEvent) => {
+          if (closed || signal.aborted) return
+          if (channels && !channels.has(event.type)) return
+          if ('instrumentId' in event && selected && !selected.has(event.instrumentId)) return
+          queue.push(event)
+          wake()
+        }
+
+        const connecting = connectRealtime({
+          ...(issueCodes?.length ? { issueCodes } : {}),
+          liveOnly: true,
+          signal,
+          onQuote: (quote) => push(mapBriskQuoteEvent(quote)),
+          onTrade: (trade) => push(mapBriskTradeEvent(trade)),
+          onHeartbeat: (serverTimeNanoseconds) =>
+            push({
+              type: 'heartbeat',
+              timestamp: new Date(Number(serverTimeNanoseconds / 1_000_000n)).toISOString(),
+            }),
+          onMarketFinished: () =>
+            push({
+              type: 'status',
+              state: 'market_finished',
+              timestamp: new Date().toISOString(),
+            }),
+          onClose: ({ code, reason }) => {
+            push({
+              type: 'status',
+              state: 'closed',
+              timestamp: new Date().toISOString(),
+              code,
+              ...(reason ? { reason } : {}),
+            })
+            closed = true
+            wake()
+          },
+          onError: (error) => {
+            failure = error
+            closed = true
+            wake()
+          },
+        })
+
+        const lifetime = connecting.then(
+          (connection) => connection.closed,
+          () => undefined,
+        )
+        briskConnections.add(lifetime)
+        void lifetime.then(() => briskConnections.delete(lifetime))
+
+        signal.addEventListener('abort', wake, { once: true })
+        let connection: BriskRealtimeConnection | undefined
+        try {
+          connection = await connecting
+          push({
+            type: 'status',
+            state: 'ready',
+            timestamp: new Date().toISOString(),
+          })
+
+          while (true) {
+            while (!signal.aborted && queue.length > 0) {
+              const next = queue.shift()
+              if (next) yield next
+            }
+            if (failure) throw failure
+            if (closed || signal.aborted) break
+            await new Promise<void>((resolve) => {
+              notify = resolve
+            })
+          }
+        } finally {
+          closed = true
+          signal.removeEventListener('abort', wake)
+          streamController.abort()
+          connection?.close()
+          await lifetime
+        }
+      }
+
+      return {
+        [Symbol.asyncIterator]() {
+          const iteratorController = new AbortController()
+          const iterator = generator(iteratorController)
+          return {
+            next: () => iterator.next(),
+            return: () => {
+              iteratorController.abort()
+              return iterator.return()
+            },
+          }
+        },
+      } as AsyncIterable<StreamEvent<SbiSecStreams, Name>>
     },
     exportSession: () => client.session.export(),
     close: async () => {

@@ -295,3 +295,89 @@ test('rest transport rejects non-RPC payloads', async () => {
     connectMnie({ baseURL: 'https://example.com', token: 'test-token', transport: 'rest' }),
   ).rejects.toThrow('invalid Mnie RPC response')
 })
+
+test('the remote account parses filtered SSE across chunk boundaries and cancels a pending read', async () => {
+  const encoder = new TextEncoder()
+  const cancelled = Promise.withResolvers<void>()
+  const abort = new AbortController()
+  const timestamp = '2026-01-05T00:00:00.000Z'
+  const fetchStream = vi.fn(
+    async (_url: URL, _init: RequestInit) =>
+      new Response(
+        new ReadableStream({
+          start(output) {
+            for (const chunk of [
+              ': comment\r\n\r\nevent: quo',
+              `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}"}\r`,
+              `\n\r\nevent: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
+            ])
+              output.enqueue(encoder.encode(chunk))
+          },
+          cancel: () => cancelled.resolve(),
+        }),
+        { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
+      ),
+  )
+  vi.stubGlobal('fetch', fetchStream)
+  const client = await connectMnie({
+    baseURL: 'https://example.com',
+    token: 'test-token',
+    WebSocket: OpeningWebSocket as unknown as typeof WebSocket,
+  })
+  try {
+    const account = client.account('a/b')
+    expect(account.streams?.()).toEqual(['investments.market.stream'])
+    const iterator = account.subscribe!(
+      'investments.market.stream',
+      {
+        instruments: [{ instrumentId: '7203', venue: 'XTKS' }],
+        channels: ['quote', 'heartbeat'],
+      },
+      { signal: abort.signal },
+    )[Symbol.asyncIterator]()
+    expect((await iterator.next()).value).toEqual({
+      type: 'quote',
+      instrumentId: '7203',
+      venue: 'XTKS',
+      timestamp,
+    })
+    expect((await iterator.next()).value).toEqual({ type: 'heartbeat', timestamp })
+    const [url, init] = fetchStream.mock.calls[0]!
+    expect(url.pathname).toBe('/api/v1/accounts/a%2Fb/market/stream')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      instruments: '7203',
+      venues: 'XTKS',
+      channels: 'quote,heartbeat',
+    })
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token')
+    const pending = iterator.next()
+    abort.abort()
+    expect(await pending).toMatchObject({ done: true })
+    await cancelled.promise
+  } finally {
+    client.close()
+  }
+})
+
+test('the remote profile surfaces unsupported streaming as an error', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: URL) => {
+      expect(url.pathname).toBe('/api/v1/profiles/test/market/stream')
+      return Response.json({ error: 'OPERATION_UNSUPPORTED' }, { status: 501 })
+    }),
+  )
+  const client = await connectMnie({
+    baseURL: 'https://example.com',
+    token: 'test-token',
+    WebSocket: OpeningWebSocket as unknown as typeof WebSocket,
+  })
+  try {
+    const iterator = client.profile('test').subscribe!('investments.market.stream', {})[
+      Symbol.asyncIterator
+    ]()
+    await expect(iterator.next()).rejects.toThrow('HTTP 501: OPERATION_UNSUPPORTED')
+  } finally {
+    client.close()
+  }
+})

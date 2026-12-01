@@ -339,17 +339,23 @@ const summarizeOpenOrderScopeFailure = (
   return { reason, ...(code ? { code } : {}) }
 }
 
+const clientSessions = new WeakMap<SbiClientMethods, SbiSession>()
+
+export const connectRealtimeForClient = async (
+  client: SbiClientMethods,
+  options?: BriskRealtimeConnectOptions,
+): Promise<BriskRealtimeConnection> => {
+  const session = clientSessions.get(client)
+  if (!session) throw new Error('SBI client has no registered session')
+  return BriskRealtimeConnection.connect(session, options)
+}
+
 export const createMethodsFromSession = (session: SbiSession): SbiClientMethods => {
   const usStock = createUsStockAdapter(session)
   const client: SbiClientMethods = {
     session: {
       profile: async () => session.profile,
       export: async () => JSON.parse(JSON.stringify(session)) as SbiSession,
-      brisk: {
-        establish: async () => ensureBriskSession(session),
-        connectRealtime: async (options?: BriskRealtimeConnectOptions) =>
-          BriskRealtimeConnection.connect(session, options),
-      },
     },
     account: {
       profile: async () => session.profile,
@@ -986,6 +992,7 @@ export const createMethodsFromSession = (session: SbiSession): SbiClientMethods 
       },
     },
   }
+  clientSessions.set(client, session)
   return client
 }
 

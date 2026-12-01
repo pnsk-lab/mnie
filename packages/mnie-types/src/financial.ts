@@ -18,6 +18,7 @@ export type Capability =
   | 'points:read'
   | 'investments:read'
   | 'investments:trade'
+  | 'market-data:stream'
   | 'pensions:read'
 
 export interface ProviderDescriptor {
@@ -734,6 +735,79 @@ export interface MethodDefinition<Request, Response> {
 
 export type MethodMap = Record<string, MethodDefinition<unknown, unknown>>
 
+export interface StreamDefinition<Request, Event> {
+  request: Request
+  event: Event
+}
+
+export type StreamMap = Record<string, StreamDefinition<unknown, unknown>>
+
+export interface MarketDataStreamInstrument {
+  instrumentId: string
+  venue?: string
+}
+
+export type MarketDataStreamChannel = 'quote' | 'trade' | 'status' | 'heartbeat'
+
+export interface MarketDataStreamRequest {
+  /** Instruments to subscribe to. Omit to receive the provider's default universe. */
+  instruments?: MarketDataStreamInstrument[]
+  /** Event channels to receive. Omit to receive all supported channels. */
+  channels?: readonly MarketDataStreamChannel[]
+}
+
+export type MarketDataStreamEvent =
+  | {
+      type: 'quote'
+      instrumentId: string
+      venue: string
+      timestamp: string
+      lastPrice?: string
+      bidPrice?: string
+      askPrice?: string
+      openPrice?: string
+      highPrice?: string
+      lowPrice?: string
+      volume?: string
+      isPredicted?: boolean
+    }
+  | {
+      type: 'trade'
+      instrumentId: string
+      venue: string
+      timestamp: string
+      price: string
+      quantity: string
+      side?: 'buy' | 'sell' | 'unknown'
+    }
+  | {
+      type: 'status'
+      state: 'ready' | 'market_finished' | 'closed'
+      timestamp: string
+      code?: number
+      reason?: string
+    }
+  | {
+      type: 'heartbeat'
+      timestamp: string
+    }
+
+export type MarketDataStreams = {
+  'investments.market.stream': StreamDefinition<MarketDataStreamRequest, MarketDataStreamEvent>
+}
+
+export type ProviderStreams = MarketDataStreams
+
+export type StreamName<Streams> = Extract<keyof Streams, string>
+export type StreamRequest<Streams, Name extends StreamName<Streams>> =
+  Streams[Name] extends StreamDefinition<infer Request, unknown> ? Request : never
+export type StreamEvent<Streams, Name extends StreamName<Streams>> =
+  Streams[Name] extends StreamDefinition<unknown, infer Event> ? Event : never
+
+export interface StreamSubscribeOptions {
+  signal?: AbortSignal
+}
+
 /** Operations shared by all financial providers when they advertise the matching capability. */
 export type CommonMethods = {
   'accounts.list': MethodDefinition<PageRequest, Page<Account>>
@@ -798,7 +872,7 @@ export interface ProviderAvailability {
  * The public contract of every provider. Provider-specific login is allowed,
  * but an authenticated provider exposes only this common invocation surface.
  */
-export interface FinancialProvider<Methods = CommonMethods> {
+export interface FinancialProvider<Methods = CommonMethods, Streams = ProviderStreams> {
   readonly descriptor: ProviderDescriptor
   readonly accountId: string
   /** Required before the server can safely offer trading through virtual accounts. */
@@ -811,6 +885,7 @@ export interface FinancialProvider<Methods = CommonMethods> {
   readonly transactionObservationPolicy?: TransactionObservationPolicy
   capabilities(): readonly Capability[]
   methods(): readonly MethodName<Methods>[]
+  streams?(): readonly StreamName<Streams>[]
   /**
    * Verifies that the authenticated profile can still make an authenticated request.
    * Returns the provider failure message instead of throwing when unavailable.
@@ -825,6 +900,11 @@ export interface FinancialProvider<Methods = CommonMethods> {
     name: Name,
     request: MethodRequest<Methods, Name>,
   ): Promise<MethodResponse<Methods, Name>>
+  subscribe?<Name extends StreamName<Streams>>(
+    name: Name,
+    request: StreamRequest<Streams, Name>,
+    options?: StreamSubscribeOptions,
+  ): AsyncIterable<StreamEvent<Streams, Name>>
   exportSession(): unknown
   close(): void | Promise<void>
 }

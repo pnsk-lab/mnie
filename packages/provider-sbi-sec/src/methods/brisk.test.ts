@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test'
 import type { SbiSession } from '../types'
-import { createMethodsFromSession } from './index'
+import { ensureBriskSession } from './index'
 
 const createSession = (): SbiSession =>
   ({
@@ -120,12 +120,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('session.brisk.establish', () => {
+describe('ensureBriskSession', () => {
   test('follows the domestic stock BRiSK link and establishes a cached BRiSK session', async () => {
     const { fetchMock, requests } = stubBriskFetch()
-    const methods = createMethodsFromSession(createSession())
+    const session = createSession()
 
-    const brisk = await methods.session.brisk.establish()
+    const brisk = await ensureBriskSession(session)
 
     expect(brisk.baseUrl).toBe('https://brisk.example.test')
     expect(brisk.zenitaBaseUrl).toBe(zenitaBaseUrl)
@@ -152,15 +152,15 @@ describe('session.brisk.establish', () => {
     expect(briskAppRequest?.cookie).toContain('brisk_session=session-value')
 
     const requestCount = fetchMock.mock.calls.length
-    await expect(methods.session.brisk.establish()).resolves.toBe(brisk)
+    await expect(ensureBriskSession(session)).resolves.toBe(brisk)
     expect(fetchMock.mock.calls.length).toBe(requestCount)
   })
 
   test('throws when the domestic stock page does not contain the BRiSK route', async () => {
     stubBriskFetch('<html><body>no brisk link</body></html>')
-    const methods = createMethodsFromSession(createSession())
+    const session = createSession()
 
-    await expect(methods.session.brisk.establish()).rejects.toThrow(
+    await expect(ensureBriskSession(session)).rejects.toThrow(
       'domestic stock page did not include a BRiSK link',
     )
   })

@@ -2,6 +2,7 @@ import type { ServerConfig } from './config'
 import type { Db } from './db'
 
 export interface AppBindings {
+  Bindings: { server?: Pick<Bun.Server<unknown>, 'timeout'> }
   Variables: {
     db: Db
     config: ServerConfig
