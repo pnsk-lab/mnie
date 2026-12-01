@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vite-plus/test'
 import { readBriskArchive } from './archive'
-import { importLegacyBriskArchive, verifyBriskArchive } from './legacy'
+import { importLegacyBriskArchive, repackBriskArchive, verifyBriskArchive } from './legacy'
 
 test('imports a split frame and rejects a truncated source without a completion marker', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'brisk-legacy-'))
@@ -51,6 +51,10 @@ test('imports a split frame and rejects a truncated source without a completion 
       reason: 'imported',
       matchesLegacy: true,
     })
+    const repacked = join(dir, 'repacked.briskar')
+    await repackBriskArchive(ok, repacked)
+    expect(await verifyBriskArchive(repacked, dir)).toEqual(await verifyBriskArchive(ok, dir))
+    await expect(repackBriskArchive(ok, ok)).rejects.toThrow()
     await writeFile(join(dir, 'events.bin'), full.subarray(0, -1))
     const partial = join(dir, 'partial.briskar')
     await expect(importLegacyBriskArchive(dir, partial)).rejects.toThrow('mid-frame')

@@ -34,8 +34,11 @@ const field = {
   tail: 84,
 } as const
 const varintWidth = 10
-const laneCount = (field.tail + 1) * varintWidth
-const headerSize = 4 * laneCount
+const legacyFields = field.tail + 1
+const timeByFrame = legacyFields
+const sideByPrice = timeByFrame + 16
+const groupedLanes = (sideByPrice + 16) * varintWidth
+const groupedMagic = 0x32435342 // BSC2, greater than any valid legacy lane length.
 
 class InvalidSnapshot extends Error {
   constructor() {
@@ -47,7 +50,7 @@ type TransferByte = (lane: number, position: number) => number
 
 // Walk the same wire grammar in both directions. Every visit moves exactly one
 // original byte, including bytes skipped by the SDK's high-level market decoder.
-function walkSnapshot(size: number, ohlcCount: number, transfer: TransferByte) {
+function walkSnapshot(size: number, ohlcCount: number, grouped: boolean, transfer: TransferByte) {
   let cursor = 0
   let end = size
   function byte(lane: number) {
@@ -107,7 +110,13 @@ function walkSnapshot(size: number, ohlcCount: number, transfer: TransferByte) {
     }
     if (historyLimit) {
       const trades = Math.min(integer(field.trade), historyLimit)
-      for (let i = 0; i < trades; i++) fields(field.trade + 1, 5)
+      for (let i = 0; i < trades; i++) {
+        const frame = integer(field.trade + 1)
+        const price = integer(field.trade + 2)
+        integer(field.trade + 3)
+        integer(grouped ? timeByFrame + 32 - Math.clz32(Math.min(frame, 32767)) : field.trade + 4)
+        integer(grouped ? sideByPrice + Math.min(price, 15) : field.trade + 5)
+      }
     }
     while (cursor < end) byte(field.tail * varintWidth)
   }
@@ -115,11 +124,15 @@ function walkSnapshot(size: number, ohlcCount: number, transfer: TransferByte) {
 
 /** A raw snapshot block remains available for short, opaque or future-format data. */
 export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskScheduleInfo) {
+  const grouped = input.length >= 1024 * 1024
+  const prefix = grouped ? 4 : 0
+  const laneCount = grouped ? groupedLanes : legacyFields * varintWidth
+  const headerSize = prefix + 4 * laneCount
   if (input.length <= headerSize || input.length > maxArchiveBlockSize - headerSize) return
   const count = scheduleOhlcCount(schedule)
   const sizes = new Uint32Array(laneCount)
   try {
-    walkSnapshot(input.length, count, (lane, position) => {
+    walkSnapshot(input.length, count, grouped, (lane, position) => {
       sizes[lane]!++
       return input[position]!
     })
@@ -130,12 +143,13 @@ export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskSchedule
   const out = Buffer.allocUnsafe(input.length + headerSize)
   const next = new Uint32Array(laneCount)
   let start = headerSize
+  if (grouped) out.writeUInt32LE(groupedMagic)
   for (const [lane, size] of sizes.entries()) {
-    out.writeUInt32LE(size, lane * 4)
+    out.writeUInt32LE(size, prefix + lane * 4)
     next[lane] = start
     start += size
   }
-  walkSnapshot(input.length, count, (lane, position) => {
+  walkSnapshot(input.length, count, grouped, (lane, position) => {
     const value = input[position]!
     out[next[lane]!++] = value
     return value
@@ -144,21 +158,26 @@ export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskSchedule
 }
 
 export function decodeSnapshotColumns(input: Uint8Array, schedule: BriskScheduleInfo) {
-  if (input.length < headerSize || input.length > maxArchiveBlockSize) throw new InvalidSnapshot()
-  const header = new DataView(input.buffer, input.byteOffset, headerSize)
+  if (input.length < 4 || input.length > maxArchiveBlockSize) throw new InvalidSnapshot()
+  const header = new DataView(input.buffer, input.byteOffset, input.byteLength)
+  const grouped = header.getUint32(0, true) === groupedMagic
+  const prefix = grouped ? 4 : 0
+  const laneCount = grouped ? groupedLanes : legacyFields * varintWidth
+  const headerSize = prefix + 4 * laneCount
+  if (input.length < headerSize) throw new InvalidSnapshot()
   const next = new Uint32Array(laneCount)
   const ends = new Uint32Array(laneCount)
   let start = headerSize
   for (let lane = 0; lane < laneCount; lane++) {
     next[lane] = start
-    const size = header.getUint32(lane * 4, true)
+    const size = header.getUint32(prefix + lane * 4, true)
     if (size > input.length - start) throw new InvalidSnapshot()
     start += size
     ends[lane] = start
   }
   if (start !== input.length) throw new InvalidSnapshot()
   const out = Buffer.allocUnsafe(input.length - headerSize)
-  walkSnapshot(out.length, scheduleOhlcCount(schedule), (lane, position) => {
+  walkSnapshot(out.length, scheduleOhlcCount(schedule), grouped, (lane, position) => {
     const offset = next[lane]!
     if (offset >= ends[lane]!) throw new InvalidSnapshot()
     next[lane] = offset + 1

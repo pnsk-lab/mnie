@@ -9,6 +9,8 @@ import {
   readBriskArchive,
   type BriskArchiveBootstrap,
   type BriskArchiveEvent,
+  type BriskArchiveEntry,
+  type BriskArchiveWriter,
 } from './archive'
 import { maxArchiveEventSize } from './archive-columns'
 
@@ -74,25 +76,47 @@ async function* legacyEvents(dir: string): AsyncGenerator<BriskArchiveEvent> {
   if (headerBytes) throw new Error('legacy BRiSK archive ends mid-frame')
 }
 
-export async function importLegacyBriskArchive(dir: string, path: string) {
-  const writer = await createBriskArchive(path, await legacyBootstrap(dir), { flushIntervalMs: 0 })
+async function writeEntries(entries: AsyncIterable<BriskArchiveEntry>, target: string) {
+  let writer: BriskArchiveWriter | undefined
   try {
-    for await (const event of legacyEvents(dir)) {
-      const commit = writer.append(event)
+    for await (const entry of entries) {
+      if (entry.kind === 'bootstrap') {
+        writer = await createBriskArchive(target, entry, { flushIntervalMs: 0 })
+        continue
+      }
+      if (!writer) throw new Error('missing BRiSK bootstrap')
+      if (entry.kind === 'end') {
+        await writer.close(entry.reason)
+        return
+      }
+      const commit = writer.append(entry)
       if (commit) await commit
     }
+    throw new Error('missing BRiSK end marker')
   } catch (error) {
     try {
-      await writer.close()
+      await writer?.close()
     } catch (closeError) {
       if (error !== closeError)
-        throw new AggregateError([error, closeError], 'BRiSK import and close failed', {
+        throw new AggregateError([error, closeError], 'BRiSK conversion and close failed', {
           cause: error,
         })
     }
     throw error
   }
-  await writer.close('imported')
+}
+
+export function repackBriskArchive(source: string, target: string) {
+  return writeEntries(readBriskArchive(source), target)
+}
+
+export function importLegacyBriskArchive(dir: string, target: string) {
+  async function* entries(): AsyncGenerator<BriskArchiveEntry> {
+    yield { kind: 'bootstrap', ...(await legacyBootstrap(dir)) }
+    yield* legacyEvents(dir)
+    yield { kind: 'end', reason: 'imported' }
+  }
+  return writeEntries(entries(), target)
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')

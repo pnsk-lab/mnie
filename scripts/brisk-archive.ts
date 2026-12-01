@@ -5,6 +5,7 @@ import { readSecret } from '../apps/mnie-server/src/security/keyring'
 import {
   importLegacyBriskArchive,
   recordBriskArchive,
+  repackBriskArchive,
   replayBriskArchive,
   verifyBriskArchive,
 } from '../packages/experimental-brisk-archive/src'
@@ -43,6 +44,8 @@ async function record(profileId: string, path: string, liveOnly: boolean) {
 const [command, first, second, flag, ...extra] = process.argv.slice(2)
 if (command === 'import' && first && second && !flag) {
   await importLegacyBriskArchive(first, second)
+} else if (command === 'repack' && first && second && !flag) {
+  await repackBriskArchive(first, second)
 } else if (command === 'verify' && first && !flag) {
   console.log(await verifyBriskArchive(first, second))
 } else if (
@@ -68,6 +71,6 @@ if (command === 'import' && first && second && !flag) {
   })
 } else {
   throw new Error(
-    'Usage: brisk-archive.ts import <legacy-dir> <archive> | verify <archive> [legacy-dir] | record <profile-id> <archive> [--live-only] | replay <archive> [issue-code]',
+    'Usage: brisk-archive.ts import <legacy-dir> <archive> | repack <source> <new-archive> | verify <archive> [legacy-dir] | record <profile-id> <archive> [--live-only] | replay <archive> [issue-code]',
   )
 }

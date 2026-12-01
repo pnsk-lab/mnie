@@ -22,6 +22,7 @@ const remaining = new Set(indices)
 const methods = [
   'raw-zstd9',
   'raw-brotli11',
+  'source-columns-brotli11',
   'columns-zstd19',
   'columns-zstd22',
   'columns-brotli10',
@@ -52,7 +53,9 @@ for await (const block of readArchiveStorage(path)) {
   const transformMs = performance.now() - start
   assert.deepEqual(wireBytes(decodeArchiveEvents(columns)), raw)
   for (const method of methods) {
-    const source = method.startsWith('raw-') ? raw : columns
+    let source: Uint8Array = columns
+    if (method.startsWith('raw-')) source = raw
+    if (method === 'source-columns-brotli11') source = block.data
     const brotli = method.includes('brotli')
     const level = Number(method.match(/\d+$/)![0])
     const begin = performance.now()
@@ -71,7 +74,8 @@ for await (const block of readArchiveStorage(path)) {
           },
         })
     const compressMs = performance.now() - begin
-    assert.deepEqual(brotli ? brotliDecompressSync(stored) : zstdDecompressSync(stored), source)
+    const restored = brotli ? brotliDecompressSync(stored) : zstdDecompressSync(stored)
+    assert.ok(restored.equals(source), `${method} did not restore the original bytes`)
     console.log(
       JSON.stringify({
         index,
@@ -79,7 +83,7 @@ for await (const block of readArchiveStorage(path)) {
         events: events.length,
         rawBytes: raw.length,
         storedBytes: 16 + stored.length + (brotli ? 8 : 0),
-        transformMs: source === raw ? 0 : transformMs,
+        transformMs: source === columns ? transformMs : 0,
         compressMs,
       }),
     )

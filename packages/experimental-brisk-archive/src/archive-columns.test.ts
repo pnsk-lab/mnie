@@ -1,4 +1,5 @@
 import { expect, test } from 'vite-plus/test'
+import { decodeEntropyColumns } from './archive-entropy'
 import { decodeArchiveEvents, encodeArchiveEvents } from './archive-columns'
 
 function updates(ids: number[]) {
@@ -27,15 +28,16 @@ function rankedFixture() {
 }
 
 function columnOffset(data: Buffer, index: number) {
-  let offset = 4 + 106 * 4
-  for (let i = 0; i < index; i++) offset += data.readUInt32LE(4 + 4 * i)
+  const prefix = data.subarray(0, 4).toString() === 'BRC4' ? 8 : 4
+  let offset = prefix + 106 * 4
+  for (let i = 0; i < index; i++) offset += data.readUInt32LE(prefix + 4 * i)
   return offset
 }
 
 test('restores every 13-bit instrument ID across packet boundaries', () => {
   const events = rankedFixture()
   const packed = encodeArchiveEvents(events)
-  expect(packed.toString('ascii', 0, 4)).toBe('BRC3')
+  expect(packed.toString('ascii', 0, 4)).toMatch(/^BRC[34]$/)
   const restored = [...decodeArchiveEvents(packed)]
   expect(restored.map((event) => event.kind)).toEqual(events.map((event) => event.kind))
   for (const [index, expected] of events.entries()) {
@@ -56,7 +58,7 @@ test('rejects invalid dictionary contents and an out-of-range rank', () => {
   ] as const) {
     const invalid = Buffer.from(source)
     invalid.writeUInt16LE(value, position)
-    expect(() => [...decodeArchiveEvents(invalid)]).toThrow(/issue dictionary/)
+    expect(() => [...decodeArchiveEvents(invalid)]).toThrow(/issue dictionary|instrument cycles/)
   }
   // One frequent instrument occupies rank zero. Rank one does not exist.
   const small = encodeArchiveEvents([{ kind: 'feed', data: updates(Array<number>(12).fill(17)) }])
@@ -89,6 +91,50 @@ test.each([false, true])('reads legacy column layouts with dictionary = %s', (ra
   ])
 })
 
+test('reads a BRC3 block with grouped times, a trade price carry and repeated book ticks', () => {
+  // Fixed columns from the 50921e5 writer, in on-disk order.
+  const columns = new Map([
+    [0, '8182'],
+    [1, '2e39'],
+    [3, '0d1d0d1d0d1d0d1d0d'],
+    [6, '000000000000000000'],
+    [7, '01000700'],
+    [8, '020304050607080901'],
+    [9, '212223242526272820'],
+    [10, '414243444546474840'],
+    [11, 'abadafb1'],
+    [20, '020202020202020202'],
+    [21, 'fe0101010101010101'],
+    [22, '000000000000000000'],
+    [35, '494949494949494949'],
+    [36, '04fc01050101060101'],
+    [74, '000000000000000000'],
+  ])
+  const header = Buffer.alloc(4 + 106 * 4)
+  header.write('BRC3')
+  const payload = []
+  for (const [lane, hex] of columns) {
+    const bytes = Buffer.from(hex, 'hex')
+    header.writeUInt32LE(bytes.length, 4 + lane * 4)
+    payload.push(bytes)
+  }
+  const block = Buffer.concat([header, ...payload])
+  const events = [...decodeArchiveEvents(block)].map((event) => [
+    event.kind,
+    'data' in event && Buffer.from(event.data).toString('hex'),
+  ])
+  expect(events).toEqual([
+    [
+      'feed',
+      '7d0008204002fe004904007d00122141ab02ff0049fc007d001822420200014904007d00222343ad020101490400',
+    ],
+    [
+      'catchUp',
+      '7d0028244402020149fc007d00322545af0203014904007d003826460204014904007d00422747b102050149fc007d00482848020601490400',
+    ],
+  ])
+})
+
 test('restores price predictors for all wire widths and repeated reads', () => {
   const frames = []
   for (let frame = 0; frame < 3; frame++) {
@@ -110,7 +156,7 @@ test('restores price predictors for all wire widths and repeated reads', () => {
     frames.push({ kind: 'feed' as const, data: Uint8Array.from(bytes) })
   }
   const packed = encodeArchiveEvents(frames)
-  expect(packed.subarray(0, 4).toString()).toBe('BRC3')
+  expect(decodeEntropyColumns(packed).subarray(0, 4).toString()).toMatch(/^BRC[34]$/)
   for (let attempt = 0; attempt < 2; attempt++) {
     const restored = Array.from(decodeArchiveEvents(packed))
     expect(restored.length).toBe(frames.length)

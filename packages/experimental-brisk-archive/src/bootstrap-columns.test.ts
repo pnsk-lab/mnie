@@ -66,6 +66,17 @@ describe('bootstrap columns', () => {
     expect(() => decodeSnapshotColumns(misaligned, schedule)).toThrow('layout')
   })
 
+  test('restores trade histories from grouped snapshot lanes', () => {
+    const fixture = stockRecord(3)
+    const source = Buffer.alloc(fixture.length * Math.ceil((1024 * 1024) / fixture.length))
+    for (let offset = 0; offset < source.length; offset += fixture.length)
+      fixture.copy(source, offset)
+    const columns = encodeSnapshotColumns(source, schedule)!
+    expect(columns.readUInt32LE(0)).toBe(0x32435342)
+    expect(Buffer.compare(decodeSnapshotColumns(columns, schedule), source)).toBe(0)
+    expect(() => decodeSnapshotColumns(columns.subarray(0, 8), schedule)).toThrow('layout')
+  })
+
   test('selects a raw block for small or unrecognized snapshots', () => {
     expect(encodeSnapshotColumns(stockRecord(3), schedule)).toBeUndefined()
     const unknown = Buffer.alloc(4096, 0xff)

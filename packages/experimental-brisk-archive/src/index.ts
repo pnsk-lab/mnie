@@ -10,4 +10,4 @@ export {
   type BriskArchiveWriter,
 } from './archive'
 export { recordBriskArchive, replayBriskArchive, type BriskArchiveReplay } from './archive-market'
-export { importLegacyBriskArchive, verifyBriskArchive } from './legacy'
+export { importLegacyBriskArchive, repackBriskArchive, verifyBriskArchive } from './legacy'

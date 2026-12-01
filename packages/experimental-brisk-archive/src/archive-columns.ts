@@ -1,5 +1,14 @@
 import { streamRecordLength, type BriskFeedEvent } from '@mnie/provider-sbi-sec/brisk'
 
+import { encodeCycleTimes, decodeCycleTimes } from './archive-cycle-times'
+import { encodeEntropyColumns, decodeEntropyColumns } from './archive-entropy'
+import {
+  decodeIssueCycles,
+  encodeIssueCycles,
+  encodeRankedIssues,
+  issueLimit,
+  singleByteRanks,
+} from './archive-issues'
 import { transformPriceColumns } from './archive-prices'
 import { transformTimeColumns } from './archive-time'
 
@@ -36,8 +45,9 @@ const tableSize = 4 * columnCount
 // 'BRC2' as a little-endian uint32. A V1 event-count column cannot reach this length.
 const rankedColumnsMagic = 0x32435242
 const predictiveColumnsMagic = 0x33435242 // BRC3
-const issueLimit = 1 << 13
-const singleByteRanks = 224
+const cycleColumnsMagic = 0x34435242 // BRC4
+const cycleIds = 1
+const calibratedTime = 4
 
 class OutputColumn {
   private bytes = Buffer.alloc(0)
@@ -197,48 +207,6 @@ function packetHasColumns(packet: Uint8Array) {
   }
 }
 
-// Rank frequent instruments first. Ranks below 224 take one byte. Larger ranks split
-// into a 5-bit prefix and an 8-bit suffix in a separate column.
-function rankIssueColumns(columns: OutputColumn[]) {
-  const low = columns[lane.issueLow]!.contents()
-  const high = columns[lane.issueHigh]!.contents()
-  if (!low.length) return false
-  const counts = new Uint32Array(issueLimit)
-  for (let i = 0; i < low.length; i++) {
-    const id = low[i]! | (high[i]! << 8)
-    counts[id] = counts[id]! + 1
-  }
-  const ids = Array.from(counts.keys()).filter((id) => counts[id])
-  ids.sort((a, b) => counts[b]! - counts[a]! || a - b)
-  const commonCount = ids.slice(0, singleByteRanks).reduce((sum, id) => sum + counts[id]!, 0)
-  if (2 + 2 * ids.length + 4 >= commonCount) return false
-
-  const ranks = new Uint16Array(issueLimit)
-  const symbols = new OutputColumn()
-  const suffixes = new OutputColumn()
-  suffixes.push(ids.length & 255)
-  suffixes.push(ids.length >>> 8)
-  for (const [rank, id] of ids.entries()) {
-    ranks[id] = rank
-    suffixes.push(id & 255)
-    suffixes.push(id >>> 8)
-  }
-  for (let i = 0; i < low.length; i++) {
-    const id = low[i]! | (high[i]! << 8)
-    const rank = ranks[id]!
-    if (rank < singleByteRanks) {
-      symbols.push(rank)
-    } else {
-      const rest = rank - singleByteRanks
-      symbols.push(singleByteRanks + (rest >>> 8))
-      suffixes.push(rest & 255)
-    }
-  }
-  columns[lane.issueLow] = symbols
-  columns[lane.issueHigh] = suffixes
-  return true
-}
-
 export function encodeArchiveEvents(events: readonly BriskArchiveEvent[]) {
   const columns = Array.from({ length: columnCount }, () => new OutputColumn())
   for (const event of events) {
@@ -257,30 +225,44 @@ export function encodeArchiveEvents(events: readonly BriskArchiveEvent[]) {
       columns[lane.opaquePacket]!.write(event.data)
     }
   }
-  const ranked = rankIssueColumns(columns)
+  const low = columns[lane.issueLow]!.contents()
+  const high = columns[lane.issueHigh]!.contents()
+  const issues = Uint16Array.from(low, (value, i) => value | (high[i]! << 8))
+  const cycles = encodeIssueCycles(issues)
+  const ranked = cycles ?? encodeRankedIssues(issues)
   const data: Uint8Array[] = columns.map((column) => column.contents())
-  if (ranked) {
-    const issues = readRankedIssues(
-      new InputColumn(data[lane.issueLow]!),
-      new InputColumn(data[lane.issueHigh]!),
-    )
-    transformMarketColumns(data, issues, false)
-  }
-  const prefix = ranked ? 4 : 0
+  if (ranked) [data[lane.issueLow], data[lane.issueHigh]] = ranked
+  let flags = cycles ? cycleIds : 0
+  if (ranked && transformMarketColumns(data, issues, false, !!cycles)) flags |= calibratedTime
+  const prefix = cycles ? 8 : ranked ? 4 : 0
   const packed = Buffer.allocUnsafe(data.reduce((sum, col) => sum + col.length, prefix + tableSize))
-  if (ranked) packed.writeUInt32LE(predictiveColumnsMagic)
+  if (cycles) {
+    packed.writeUInt32LE(cycleColumnsMagic)
+    packed.writeUInt32LE(flags, 4)
+  } else if (ranked) packed.writeUInt32LE(predictiveColumnsMagic)
   let offset = prefix + tableSize
   for (const [i, column] of data.entries()) {
     packed.writeUInt32LE(column.length, prefix + 4 * i)
     packed.set(column, offset)
     offset += column.length
   }
-  return packed
+  return encodeEntropyColumns(packed)
 }
 
-function transformMarketColumns(data: Uint8Array[], issues: Uint16Array, restore: boolean) {
+function transformMarketColumns(
+  data: Uint8Array[],
+  issues: Uint16Array,
+  restore: boolean,
+  calibrate: boolean,
+) {
   const shapes = data[lane.updateShape]!
-  const times = transformTimeColumns(shapes, issues, data.slice(lane.timeLow, lane.status), restore)
+  const original = data.slice(lane.timeLow, lane.status)
+  const clock = calibrate
+    ? restore
+      ? decodeCycleTimes(shapes, issues, original)
+      : encodeCycleTimes(shapes, issues, original)
+    : undefined
+  const times = clock ?? transformTimeColumns(shapes, issues, original, restore)
   for (const [i, time] of times.entries()) data[lane.timeLow + i] = time
   if (restore) {
     // Decoding can be repeated on the same input; copy just the lanes changed in place.
@@ -296,6 +278,7 @@ function transformMarketColumns(data: Uint8Array[], issues: Uint16Array, restore
     data[lane.boardTick]!,
     restore,
   )
+  return clock !== undefined
 }
 
 function readRankedIssues(symbols: InputColumn, suffixes: InputColumn) {
@@ -356,11 +339,20 @@ function restorePacket(columns: InputColumn[], size: number, readIssue: () => nu
   return packet
 }
 
-export function* decodeArchiveEvents(packed: Uint8Array): Generator<BriskArchiveEvent> {
+export function* decodeArchiveEvents(bytes: Uint8Array): Generator<BriskArchiveEvent> {
+  const packed: Uint8Array = decodeEntropyColumns(bytes)
   if (packed.length < tableSize) throw new Error('truncated BRiSK archive column table')
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
   const format = view.getUint32(0, true)
-  const prefix = format === rankedColumnsMagic || format === predictiveColumnsMagic ? 4 : 0
+  const cycles = format === cycleColumnsMagic
+  const prefix = cycles
+    ? 8
+    : format === rankedColumnsMagic || format === predictiveColumnsMagic
+      ? 4
+      : 0
+  const flags = cycles ? view.getUint32(4, true) : 0
+  if (cycles && flags !== cycleIds && flags !== (cycleIds | calibratedTime))
+    throw new Error('invalid BRiSK archive column flags')
   if (packed.length < prefix + tableSize) throw new Error('truncated BRiSK archive column table')
   let offset = prefix + tableSize
   const data = Array.from({ length: columnCount }, (_, index) => {
@@ -370,13 +362,16 @@ export function* decodeArchiveEvents(packed: Uint8Array): Generator<BriskArchive
     return packed.subarray(start, offset)
   })
   if (offset !== packed.length) throw new Error('unexpected bytes after BRiSK archive columns')
-  const issues = prefix
-    ? readRankedIssues(
-        new InputColumn(data[lane.issueLow]!),
-        new InputColumn(data[lane.issueHigh]!),
-      )
-    : undefined
-  if (format === predictiveColumnsMagic && issues) transformMarketColumns(data, issues, true)
+  const issues = cycles
+    ? decodeIssueCycles(data[lane.issueLow]!, data[lane.issueHigh]!, data[lane.timeLow]!.length)
+    : prefix
+      ? readRankedIssues(
+          new InputColumn(data[lane.issueLow]!),
+          new InputColumn(data[lane.issueHigh]!),
+        )
+      : undefined
+  if ((cycles || format === predictiveColumnsMagic) && issues)
+    transformMarketColumns(data, issues, true, !!(flags & calibratedTime))
   if (issues) {
     data[lane.issueLow] = new Uint8Array(0)
     data[lane.issueHigh] = new Uint8Array(0)
