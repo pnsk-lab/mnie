@@ -141,6 +141,7 @@ const isMarketEvent = (value: unknown): value is MarketDataStreamEvent => {
     return (
       optionalStrings(value, [
         'lastPrice',
+        'displayedLastPrice',
         'bidPrice',
         'askPrice',
         'openPrice',

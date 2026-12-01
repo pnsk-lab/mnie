@@ -841,6 +841,49 @@ export interface MarketDataPriceLimits {
   lowerLimitPrice?: string
 }
 
+export type MarketQuoteSide = 'buy' | 'sell'
+
+export interface MarketAuctionQuote {
+  price: string
+  volume: string
+  turnover: string
+  imbalanceSide: MarketQuoteSide | 'balanced'
+}
+
+export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afternoon_closing'
+
+export interface MarketQuoteFields {
+  lastPrice?: string
+  displayedLastPrice?: string
+  bidPrice?: string
+  askPrice?: string
+  openPrice?: string
+  highPrice?: string
+  lowPrice?: string
+  volume?: string
+  isPredicted?: boolean
+  /** Volume-weighted average price of executed trades. */
+  vwap?: string
+  /** Cumulative value of executed trades in the instrument's trading currency. */
+  turnover?: string
+  specialQuote?: {
+    side: MarketQuoteSide
+    /** Scheduled renewal time in ISO 8601, when announced. */
+    renewalTime?: string
+  }
+  continuousExecutionQuote?: { side: MarketQuoteSide }
+  /** Indicative match for regular orders. */
+  indicativeAuction?: MarketAuctionQuote
+  /** Indicative match including closing orders. */
+  closingAuction?: MarketAuctionQuote
+  /** Indicative opening match, including projections when the book does not cross. */
+  openingAuction?: MarketAuctionQuote
+  closingSpecialFill?: { price: string; side: MarketQuoteSide }
+  referencePrice?: string
+  /** Present when the source status has a common API equivalent. */
+  instrumentStatus?: MarketInstrumentStatus
+}
+
 /**
  * Use `latest` to discover the loaded trading date and frame.
  * A numbered frame is scoped to the instrument, venue and trading date.
@@ -848,18 +891,6 @@ export interface MarketDataPriceLimits {
  */
 export type MarketReplayRequest = MarketDataStreamInstrument &
   ({ frame: 'latest'; tradingDate?: never } | { frame: number; tradingDate: string })
-
-export interface MarketReplayOrders {
-  quantity: string
-  orderCount: string
-}
-
-export interface MarketReplayBookRow {
-  bid: MarketReplayOrders
-  ask: MarketReplayOrders
-  closingBid: MarketReplayOrders
-  closingAsk: MarketReplayOrders
-}
 
 export interface MarketReplaySnapshot {
   instrumentId: string
@@ -871,22 +902,14 @@ export interface MarketReplaySnapshot {
   latestFrame: number
   /** Currency of all quote and order book prices. */
   currency: string
-  quote: {
+  quote: MarketQuoteFields & {
     /** Exchange-local time in microseconds since midnight. */
     sourceTimeUs: number
-    lastPrice?: string
-    displayedLastPrice?: string
-    bidPrice?: string
-    askPrice?: string
-    openPrice?: string
-    indicativePrice?: string
-    volume: string
-    isPredicted: boolean
   }
   orderBook: {
-    market: MarketReplayBookRow
+    market: MarketOrderBookRow
     /** Price levels in descending order. */
-    levels: (MarketReplayBookRow & { price: string })[]
+    levels: MarketOrderBookLevel[]
   }
 }
 
@@ -896,17 +919,6 @@ export interface MarketDataStreamRequest {
   /** Event channels to receive. Omit to receive all supported channels. */
   channels?: readonly MarketDataStreamChannel[]
 }
-
-export type MarketQuoteSide = 'buy' | 'sell'
-
-export interface MarketAuctionQuote {
-  price: string
-  volume: string
-  turnover: string
-  imbalanceSide: MarketQuoteSide | 'balanced'
-}
-
-export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afternoon_closing'
 
 export interface MarketDataSourceMetadata {
   /** Source time as integer microseconds since midnight in the venue's local time. */
@@ -938,41 +950,14 @@ export type MarketDataStreamEvent =
       venue: string
       timestamp: string
     })
-  | (MarketDataSourceMetadata & {
-      type: 'quote'
-      instrumentId: string
-      venue: string
-      /** Time the provider received the event, in ISO 8601 format. */
-      timestamp: string
-      lastPrice?: string
-      bidPrice?: string
-      askPrice?: string
-      openPrice?: string
-      highPrice?: string
-      lowPrice?: string
-      volume?: string
-      isPredicted?: boolean
-      /** Volume-weighted average price of executed trades. */
-      vwap?: string
-      /** Cumulative value of executed trades in the instrument's trading currency. */
-      turnover?: string
-      specialQuote?: {
-        side: MarketQuoteSide
-        /** Scheduled renewal time in ISO 8601, when announced. */
-        renewalTime?: string
-      }
-      continuousExecutionQuote?: { side: MarketQuoteSide }
-      /** Indicative match for regular orders. */
-      indicativeAuction?: MarketAuctionQuote
-      /** Indicative match including closing orders. */
-      closingAuction?: MarketAuctionQuote
-      /** Indicative opening match, including projections when the book does not cross. */
-      openingAuction?: MarketAuctionQuote
-      closingSpecialFill?: { price: string; side: MarketQuoteSide }
-      referencePrice?: string
-      /** Present when the source status has a common API equivalent. */
-      instrumentStatus?: MarketInstrumentStatus
-    })
+  | (MarketDataSourceMetadata &
+      MarketQuoteFields & {
+        type: 'quote'
+        instrumentId: string
+        venue: string
+        /** Time the provider received the event, in ISO 8601 format. */
+        timestamp: string
+      })
   | (MarketDataSourceMetadata & {
       type: 'trade'
       instrumentId: string

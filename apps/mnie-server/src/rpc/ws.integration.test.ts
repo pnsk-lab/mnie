@@ -192,7 +192,7 @@ describe('WebSocket RPC boundaries', () => {
       currency: 'JPY',
       quote: { sourceTimeUs: 30, volume: '0', isPredicted: false },
       orderBook: {
-        market: { bid: orders, ask: orders, closingBid: orders, closingAsk: orders },
+        market: { bid: orders, ask: orders, bidClose: orders, askClose: orders },
         levels: [],
       },
     } satisfies MarketReplaySnapshot
