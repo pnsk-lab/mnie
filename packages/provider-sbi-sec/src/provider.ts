@@ -33,6 +33,7 @@ import type {
   StreamSubscribeOptions,
   Transaction,
 } from '@mnie/types'
+import { formatPrice10, parseMarketReplayRequest, readMarketReplay } from './brisk/market-replay'
 import type {
   BriskBoard,
   BriskBoardOrders,
@@ -577,17 +578,11 @@ export interface CreateProviderFromClientOptions {
   connectRealtime?: (options?: BriskRealtimeConnectOptions) => Promise<BriskRealtimeConnection>
 }
 
-const formatPrice10 = (price10: number | null | undefined): string | undefined => {
-  if (price10 === null || price10 === undefined || price10 <= 0) return undefined
-  return formatPriceTenths(price10)
-}
-
 const formatPriceTenths = (price10: number): string => {
   const whole = Math.trunc(price10 / 10)
   const frac = Math.abs(price10 % 10)
   return frac === 0 ? String(whole) : `${whole}.${frac}`
 }
-
 const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
   if (side === 1) return 'buy'
   if (side === 2) return 'sell'
@@ -757,6 +752,19 @@ export const createProviderFromClient = (
 ): SbiSecProvider => {
   const briskLifetime = new AbortController()
   const briskConnections = new Set<Promise<unknown>>()
+  const openRealtime =
+    providerOptions.connectRealtime ??
+    ((options?: BriskRealtimeConnectOptions) => connectRealtimeForClient(client, options))
+  const connectRealtime = (options: BriskRealtimeConnectOptions) => {
+    const connecting = openRealtime(options)
+    const lifetime = connecting.then(
+      (connection) => connection.closed,
+      () => undefined,
+    )
+    briskConnections.add(lifetime)
+    void lifetime.then(() => briskConnections.delete(lifetime))
+    return connecting
+  }
   const projectedChanges = new Map<string, FinancialAssetChange[]>()
   const previewNoLimitPrices = new Map<string, string>()
   const profile = client.session.profile
@@ -812,6 +820,7 @@ export const createProviderFromClient = (
       'investments.orders.replace.preview',
       'investments.orders.replace',
       'investments.orders.cancel',
+      'investments.market.replay.get',
       'market.index.major',
       'market.issue.chart',
       'market.issue.ticks',
@@ -925,6 +934,22 @@ export const createProviderFromClient = (
       }
     },
     invoke: async (name, request) => {
+      if (name === 'investments.market.replay.get') {
+        const input = parseMarketReplayRequest(request)
+        briskLifetime.signal.throwIfAborted()
+        const connection = await connectRealtime({
+          issueCodes: [input.instrumentId],
+          retainQuoteHistory: input.frame !== 'latest',
+          signal: briskLifetime.signal,
+        })
+        try {
+          briskLifetime.signal.throwIfAborted()
+          return readMarketReplay(connection, input) as never
+        } finally {
+          connection.close()
+          await connection.closed
+        }
+      }
       if (name === 'market.index.major') return (await client.market.index.major()) as never
       if (name === 'market.issue.chart') {
         return (await client.market.issue.chart(request as IssueChartOptions)) as never
@@ -1423,10 +1448,6 @@ export const createProviderFromClient = (
         ?.filter(({ venue }) => venue === undefined || venue === 'XTKS')
         .map(({ instrumentId }) => instrumentId)
       const selected = issueCodes && new Set(issueCodes)
-      const connectRealtime =
-        providerOptions.connectRealtime ??
-        ((connectOptions?: BriskRealtimeConnectOptions) =>
-          connectRealtimeForClient(client, connectOptions))
 
       const generator = async function* (
         streamController: AbortController,
@@ -1502,13 +1523,6 @@ export const createProviderFromClient = (
           },
         })
 
-        const lifetime = connecting.then(
-          (connection) => connection.closed,
-          () => undefined,
-        )
-        briskConnections.add(lifetime)
-        void lifetime.then(() => briskConnections.delete(lifetime))
-
         signal.addEventListener('abort', wake, { once: true })
         let connection: BriskRealtimeConnection | undefined
         try {
@@ -1535,7 +1549,7 @@ export const createProviderFromClient = (
           signal.removeEventListener('abort', wake)
           streamController.abort()
           connection?.close()
-          await lifetime
+          await connection?.closed
         }
       }
 

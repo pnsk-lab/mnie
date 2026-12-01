@@ -1,4 +1,5 @@
 import { expect, test } from 'vite-plus/test'
+import { readMarketReplay } from './market-replay'
 import { BriskStockReplay } from './stock-replay'
 
 test('skips updates covered by the snapshot and handles a split live record', () => {
@@ -68,6 +69,36 @@ test('skips updates covered by the snapshot and handles a split live record', ()
     hasPreviousFrame: true,
     hasNextFrame: false,
   })
+  const connection = {
+    boot: { tradingDate: '2026-12-01', protocolVersion: 18000, masterIssueCount: 1 },
+    quote: (_code: string, frame?: number) => replay.quote(0, frame),
+    orderBook: (_code: string, frame?: number) => replay.orderBook(0, frame),
+  }
+  const request = { instrumentId: '1301', frame: 7, tradingDate: '2026-12-01' }
+  const historical = readMarketReplay(connection, request)
+  expect(historical).toMatchObject({
+    instrumentId: '1301',
+    venue: 'XTKS',
+    tradingDate: '2026-12-01',
+    frame: 7,
+    latestFrame: 9,
+    quote: { sourceTimeUs: 30 },
+    orderBook: {
+      market: { bid: { quantity: '0', orderCount: '0' } },
+      levels: [],
+    },
+  })
+  expect(() => JSON.stringify(historical)).not.toThrow()
+  expect(readMarketReplay(connection, { instrumentId: '1301', frame: 'latest' })).toMatchObject({
+    frame: 9,
+    quote: { sourceTimeUs: 32 },
+  })
+  expect(() => readMarketReplay(connection, { ...request, frame: 6 })).toThrow('unavailable')
+  expect(() => readMarketReplay(connection, { ...request, frame: 10 })).toThrow('unavailable')
+  expect(() => readMarketReplay(connection, { ...request, tradingDate: '2026-11-30' })).toThrow(
+    'trading date 2026-11-30 is unavailable',
+  )
+
   expect(() => replay.quote(0, 6)).toThrow('unavailable')
   expect(() => replay.quote(0, 10)).toThrow('unavailable')
 })

@@ -48,7 +48,7 @@ export class BriskStockReplay {
     private readonly issueIds?: ReadonlySet<number>,
     private readonly schedule?: BriskScheduleInfo,
     boot?: BriskBootData,
-    private readonly retainQuoteHistory = false,
+    private readonly retainQuoteHistory: boolean | ReadonlySet<string> = false,
   ) {
     this.cursors = Array.from(initialFrames)
     const exceptions = new Map(
@@ -101,7 +101,7 @@ export class BriskStockReplay {
         this.closedIssues += 1
         this.marketFinished = true
       }
-      if (retainQuoteHistory) {
+      if (this.retainsHistory(issue.code)) {
         this.history.set(record.issueId, {
           restore,
           snapshotFrame: stock.frame,
@@ -112,6 +112,12 @@ export class BriskStockReplay {
         })
       }
     }
+  }
+
+  private retainsHistory(code: string) {
+    return typeof this.retainQuoteHistory === 'boolean'
+      ? this.retainQuoteHistory
+      : this.retainQuoteHistory.has(code)
   }
 
   addIssue(issue: BriskMasterIssue, frame = 0) {
@@ -156,7 +162,7 @@ export class BriskStockReplay {
         turnover10: 0,
       })),
     )
-    if (this.retainQuoteHistory) {
+    if (this.retainsHistory(issue.code)) {
       this.history.set(issue.issueId, {
         restore,
         snapshotFrame: 0,

@@ -1095,3 +1095,33 @@ test('market subscriptions normalize events, filter channels and venues, and abo
   expect(options.signal?.aborted).toBe(true)
   expect(close).toHaveBeenCalled()
 })
+
+test('replay validates input and closes its connection after a failed lookup', async () => {
+  const { value } = client()
+  const close = vi.fn()
+  const quote = vi.fn(() => {
+    throw new Error('frame unavailable')
+  })
+  const connectRealtime = vi.fn(async () =>
+    Object.assign(Object.create(BriskRealtimeConnection.prototype), {
+      boot: { tradingDate: '2026-12-01' },
+      quote,
+      close,
+      closed: Promise.resolve({ code: 1000, reason: '' }),
+    }),
+  )
+  const provider = createProviderFromClient(value, { connectRealtime })
+  const method = 'investments.market.replay.get'
+  const request = { instrumentId: '1301', frame: 7, tradingDate: '2026-12-01' }
+  expect(provider.methods()).toContain(method)
+  await expect(provider.invoke(method, { ...request, frame: 0.5 })).rejects.toThrow('integer')
+  await expect(provider.invoke(method, { ...request, venue: 'XNYS' })).rejects.toThrow('XTKS')
+  expect(connectRealtime).not.toHaveBeenCalled()
+  await expect(provider.invoke(method, request)).rejects.toThrow('frame unavailable')
+  expect(connectRealtime).toHaveBeenCalledWith(
+    expect.objectContaining({ issueCodes: ['1301'], retainQuoteHistory: true }),
+  )
+  expect(quote).toHaveBeenCalledWith('1301', 7)
+  expect(close).toHaveBeenCalledOnce()
+  await provider.close()
+})

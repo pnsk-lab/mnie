@@ -13,7 +13,7 @@ import { ensureBriskSession } from '../methods/index'
 export interface BriskRealtimeConnectOptions {
   /** Issue codes to emit. Omitting this emits every issue in the market master. */
   issueCodes?: string[]
-  /** Keep snapshot and live updates for quote lookups by frame. */
+  /** Keep snapshot and live updates for frame lookups on the selected issues. */
   retainQuoteHistory?: boolean
   liveOnly?: boolean
   onMasterIssue?: (issue: BriskMasterIssue) => void
@@ -239,7 +239,9 @@ export class BriskRealtimeConnection {
           if (issue) options.onPriceLimits?.({ ...issue })
         },
       },
-      options.retainQuoteHistory,
+      options.retainQuoteHistory && options.issueCodes?.length
+        ? new Set(options.issueCodes)
+        : options.retainQuoteHistory,
     )
 
     const selectedIssueIds = options.issueCodes?.length

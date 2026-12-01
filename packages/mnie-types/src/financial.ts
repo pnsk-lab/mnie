@@ -618,6 +618,7 @@ export interface OpenOrderSnapshot {
 }
 
 export type InvestmentMethods = {
+  'investments.market.replay.get': MethodDefinition<MarketReplayRequest, MarketReplaySnapshot>
   'investments.positions.list': MethodDefinition<
     PageRequest & { account?: string; positionType?: 'cash' | 'margin' },
     Page<InvestmentPosition>
@@ -794,6 +795,55 @@ export interface MarketDataPriceLimits {
   referencePrice?: string
   upperLimitPrice?: string
   lowerLimitPrice?: string
+}
+
+/**
+ * Use `latest` to discover the loaded trading date and frame.
+ * A numbered frame is scoped to the instrument, venue and trading date.
+ * The provider rejects requests outside its available history.
+ */
+export type MarketReplayRequest = MarketDataStreamInstrument &
+  ({ frame: 'latest'; tradingDate?: never } | { frame: number; tradingDate: string })
+
+export interface MarketReplayOrders {
+  quantity: string
+  orderCount: string
+}
+
+export interface MarketReplayBookRow {
+  bid: MarketReplayOrders
+  ask: MarketReplayOrders
+  closingBid: MarketReplayOrders
+  closingAsk: MarketReplayOrders
+}
+
+export interface MarketReplaySnapshot {
+  instrumentId: string
+  venue: string
+  /** Exchange-local trading date, YYYY-MM-DD. */
+  tradingDate: string
+  frame: number
+  /** Latest frame available when the provider reconstructed this snapshot. */
+  latestFrame: number
+  /** Currency of all quote and order book prices. */
+  currency: string
+  quote: {
+    /** Exchange-local time in microseconds since midnight. */
+    sourceTimeUs: number
+    lastPrice?: string
+    displayedLastPrice?: string
+    bidPrice?: string
+    askPrice?: string
+    openPrice?: string
+    indicativePrice?: string
+    volume: string
+    isPredicted: boolean
+  }
+  orderBook: {
+    market: MarketReplayBookRow
+    /** Price levels in descending order. */
+    levels: (MarketReplayBookRow & { price: string })[]
+  }
 }
 
 export interface MarketDataStreamRequest {

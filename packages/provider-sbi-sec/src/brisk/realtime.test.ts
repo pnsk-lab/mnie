@@ -7,6 +7,8 @@ import {
   resolveBriskWebSocketUrl,
 } from './realtime'
 import { MASTER_RECORD_SIZE } from './protocol'
+import { createMethodsFromSession } from '../methods'
+import { createProviderFromClient } from '../provider'
 
 describe('resolveBriskWebSocketUrl', () => {
   test('resolves the boot realtime path against the API endpoint as wss', () => {
@@ -123,26 +125,28 @@ test('initializes a finished session from the snapshot without a socket URL', as
   const fetchMock = vi.fn(async (url: URL) => {
     const response = responses.get(url.pathname)
     if (!response) throw new Error(`unexpected path ${url.pathname}`)
-    return response
+    return response.clone()
   })
   vi.stubGlobal('fetch', fetchMock)
   try {
     const onQuote = vi.fn()
     const onOrderBook = vi.fn()
     const onMarketFinished = vi.fn()
-    const connection = await BriskRealtimeConnection.connect(
-      {
-        mainSite: {
-          brisk: {
-            baseUrl: origin,
-            zenitaBaseUrl: origin,
-            cookieHeader: '',
-            authenticatedAt: new Date().toISOString(),
-          },
+    const session = {
+      mainSite: {
+        brisk: {
+          baseUrl: origin,
+          zenitaBaseUrl: origin,
+          cookieHeader: '',
+          authenticatedAt: new Date().toISOString(),
         },
-      } as Parameters<typeof BriskRealtimeConnection.connect>[0],
-      { onQuote, onOrderBook, onMarketFinished },
-    )
+      },
+    } as Parameters<typeof BriskRealtimeConnection.connect>[0]
+    const connection = await BriskRealtimeConnection.connect(session, {
+      onQuote,
+      onOrderBook,
+      onMarketFinished,
+    })
 
     expect(connection.sessionDone).toBe(true)
     expect(connection.marketTimeUs).toBe(30)
@@ -153,6 +157,28 @@ test('initializes a finished session from the snapshot without a socket URL', as
     expect(await connection.closed).toEqual({ code: 1000, reason: '' })
     expect(fetchMock).toHaveBeenCalledTimes(4)
     connection.close()
+
+    const provider = createProviderFromClient(createMethodsFromSession(session))
+    try {
+      const method = 'investments.market.replay.get'
+      const latest = await provider.invoke(method, { instrumentId: '1301', frame: 'latest' })
+      expect(latest).toMatchObject({
+        tradingDate: '2026-12-01',
+        frame: 7,
+        latestFrame: 7,
+        quote: { sourceTimeUs: 30 },
+        orderBook: { levels: [] },
+      })
+      await expect(
+        provider.invoke(method, {
+          instrumentId: '1301',
+          tradingDate: latest.tradingDate,
+          frame: latest.frame,
+        }),
+      ).resolves.toEqual(latest)
+    } finally {
+      await provider.close()
+    }
   } finally {
     vi.unstubAllGlobals()
   }

@@ -77,6 +77,7 @@ export const PUBLIC_READ_METHODS = new Set([
   'investments.instruments.search',
   'investments.instruments.get',
   'investments.quotes.get',
+  'investments.market.replay.get',
   'investments.charts.get',
   'investments.orderRules.get',
   'investments.market.indexes',
