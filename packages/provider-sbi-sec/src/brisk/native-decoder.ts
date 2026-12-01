@@ -35,7 +35,7 @@ export class BriskNativeDecoder {
     private readonly schedule: BriskScheduleInfo,
     private readonly boot: BriskBootData,
     private readonly callbacks: BriskDecoderCallbacks,
-    private readonly retainQuoteHistory = false,
+    private readonly retainQuoteHistory: boolean | ReadonlySet<string> = false,
   ) {
     if (protocolVersion !== 18000) {
       throw new Error(`BRiSK protocol ${protocolVersion} is not supported`)

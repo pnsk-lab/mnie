@@ -2,6 +2,7 @@ import type {
   AvailabilityCheckResult,
   Capability,
   FinancialProvider,
+  MarketDataMethods,
   MarketDataStreamRequest,
   StreamSubscribeOptions,
   MethodAvailability,
@@ -242,7 +243,7 @@ const scopedProxy = (
   options: ConnectMnieOptions,
   clientSignal: AbortSignal,
   descriptor: ProviderDescriptor = { id: 'remote', name: 'Remote provider' },
-): FinancialProvider<MethodMap> => {
+): FinancialProvider<MethodMap & MarketDataMethods> => {
   const selectorKey = namespace === 'account' ? 'account' : 'profile'
   const selectorValue =
     selectorKey === 'account'
@@ -250,7 +251,7 @@ const scopedProxy = (
       : (selector as { profile: string }).profile
   const lifetime = new AbortController()
   const signal = AbortSignal.any([lifetime.signal, clientSignal])
-  return new Proxy({} as FinancialProvider<MethodMap>, {
+  return new Proxy({} as FinancialProvider<MethodMap & MarketDataMethods>, {
     get(_target, property) {
       if (property === 'descriptor') return descriptor
       if (property === 'accountId') return selectorValue

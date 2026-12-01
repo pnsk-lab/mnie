@@ -1,4 +1,5 @@
 export const MASTER_RECORD_SIZE = 180
+export const OHLC_INTERVAL_US = 300_000_000
 
 export interface BriskScheduleInfo {
   morning_session_pre_open_time: number
@@ -64,6 +65,8 @@ export interface BriskQuote {
   quoteSide: number
   specialQuoteTimeUs: number
   indicativeOpenPrice10: number
+  indicativeOpenVolume: number
+  indicativeOpenImbalanceSide: number
   referencePrice10: number
   volume: number
   turnover10: number
@@ -167,7 +170,7 @@ export function scheduleOhlcCount(schedule: BriskScheduleInfo) {
     if (!Number.isFinite(open) || !Number.isFinite(close) || open < 0 || close < open) {
       throw new Error('invalid BRiSK trading session interval')
     }
-    count += Math.trunc((Math.trunc(close) - Math.trunc(open)) / 300_000_000)
+    count += Math.trunc((Math.trunc(close) - Math.trunc(open)) / OHLC_INTERVAL_US)
   }
   return count
 }

@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test'
 import { connectMnie } from './index'
+import { subscribeMarketStream } from './market-stream'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -301,6 +302,30 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
   const cancelled = Promise.withResolvers<void>()
   const abort = new AbortController()
   const timestamp = '2026-01-05T00:00:00.000Z'
+  const orders = { quantity: '9007199254740993', orderCount: '1' }
+  const market = { bid: orders, ask: orders, bidClose: orders, askClose: orders }
+  const book = {
+    type: 'orderbook',
+    timestamp,
+    instrumentId: '7203',
+    venue: 'XTKS',
+    market,
+    levels: [{ ...market, price: '1234.5' }],
+  }
+  const limits = {
+    type: 'price_limits',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp,
+    upperLimitPrice: '1500.5',
+  }
+  const master = {
+    ...limits,
+    type: 'instrument_master',
+    name: '銘柄名',
+    tickType: '3',
+    lotSize: 100,
+  }
   const fetchStream = vi.fn(
     async (_url: URL, _init: RequestInit) =>
       new Response(
@@ -308,8 +333,12 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
           start(output) {
             for (const chunk of [
               ': comment\r\n\r\nevent: quo',
-              `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}"}\r`,
-              `\n\r\nevent: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
+              `te\r\ndata: {"type":"quote",\r\ndata: "instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}","sourceTimeUs":32400000001,"sourceSequence":42,"sourceLatestSequence":43}\r`,
+              `\n\r\nevent: trade\ndata: {"type":"trade","instrumentId":"7203","venue":"XTKS","timestamp":"${timestamp}","sourceTimeUs":0,"sourceSequence":0,"price":"100","quantity":"10"}\n\n`,
+              `event: heartbeat\ndata: {"type":"heartbeat","timestamp":"${timestamp}"}\n\n`,
+              `event: orderbook\ndata: ${JSON.stringify(book)}\n\n`,
+              `event: instrument_master\ndata: ${JSON.stringify(master)}\n\n`,
+              `event: price_limits\ndata: ${JSON.stringify(limits)}\n\n`,
             ])
               output.enqueue(encoder.encode(chunk))
           },
@@ -331,7 +360,7 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
       'investments.market.stream',
       {
         instruments: [{ instrumentId: '7203', venue: 'XTKS' }],
-        channels: ['quote', 'heartbeat'],
+        channels: ['quote', 'trade', 'heartbeat', 'orderbook', 'instrument_master', 'price_limits'],
       },
       { signal: abort.signal },
     )[Symbol.asyncIterator]()
@@ -340,14 +369,30 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
       instrumentId: '7203',
       venue: 'XTKS',
       timestamp,
+      sourceTimeUs: 32_400_000_001,
+      sourceSequence: 42,
+      sourceLatestSequence: 43,
+    })
+    expect((await iterator.next()).value).toEqual({
+      type: 'trade',
+      instrumentId: '7203',
+      venue: 'XTKS',
+      timestamp,
+      sourceTimeUs: 0,
+      sourceSequence: 0,
+      price: '100',
+      quantity: '10',
     })
     expect((await iterator.next()).value).toEqual({ type: 'heartbeat', timestamp })
+    expect((await iterator.next()).value).toEqual(book)
+    expect((await iterator.next()).value).toEqual(master)
+    expect((await iterator.next()).value).toEqual(limits)
     const [url, init] = fetchStream.mock.calls[0]!
     expect(url.pathname).toBe('/api/v1/accounts/a%2Fb/market/stream')
     expect(Object.fromEntries(url.searchParams)).toEqual({
       instruments: '7203',
       venues: 'XTKS',
-      channels: 'quote,heartbeat',
+      channels: 'quote,trade,heartbeat,orderbook,instrument_master,price_limits',
     })
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token')
     const pending = iterator.next()
@@ -357,6 +402,35 @@ test('the remote account parses filtered SSE across chunk boundaries and cancels
   } finally {
     client.close()
   }
+})
+
+test('the remote market stream rejects an order book with an invalid level', async () => {
+  const orders = { quantity: '100', orderCount: '1' }
+  const market = { bid: orders, ask: orders, bidClose: orders, askClose: orders }
+  const book = {
+    type: 'orderbook',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: '2026-01-05T00:00:00.000Z',
+    market,
+    levels: [{ ...market, price: '1234.5', askClose: { ...orders, orderCount: 1 } }],
+  }
+  vi.stubGlobal(
+    'fetch',
+    async () =>
+      new Response(`event: orderbook\ndata: ${JSON.stringify(book)}\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+  )
+  const events = subscribeMarketStream(
+    new URL('https://example.test'),
+    'test-token',
+    { channels: ['orderbook'] },
+    new AbortController().signal,
+  )
+  await expect(events[Symbol.asyncIterator]().next()).rejects.toThrow(
+    'invalid Mnie market stream event',
+  )
 })
 
 test('the remote profile surfaces unsupported streaming as an error', async () => {
@@ -377,6 +451,43 @@ test('the remote profile surfaces unsupported streaming as an error', async () =
       Symbol.asyncIterator
     ]()
     await expect(iterator.next()).rejects.toThrow('HTTP 501: OPERATION_UNSUPPORTED')
+  } finally {
+    client.close()
+  }
+})
+
+test.each([
+  { sourceTimeUs: '32400000001' },
+  { sourceSequence: -1 },
+  { sourceLatestSequence: Number.MAX_SAFE_INTEGER + 1 },
+  { sourceTimeUs: 0.5 },
+])('the remote profile rejects invalid market source metadata %o', async (metadata) => {
+  const event = {
+    type: 'quote',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: '2026-01-05T00:00:00.000Z',
+    ...metadata,
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(`event: quote\ndata: ${JSON.stringify(event)}\n\n`, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    ),
+  )
+  const client = await connectMnie({
+    baseURL: 'https://example.com',
+    token: 'test-token',
+    WebSocket: OpeningWebSocket as unknown as typeof WebSocket,
+  })
+  try {
+    const iterator = client.profile('test').subscribe!('investments.market.stream', {})[
+      Symbol.asyncIterator
+    ]()
+    await expect(iterator.next()).rejects.toThrow('invalid Mnie market stream event')
   } finally {
     client.close()
   }

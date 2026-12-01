@@ -18,7 +18,14 @@ import type {
   InvestmentOrderRules,
   InvestmentPosition,
   InvestmentTrade,
+  MarketAuctionQuote,
   MarketDataStreamEvent,
+  MarketOrderBookRow,
+  MarketInstrumentStatus,
+  MarketQuoteSide,
+  MarketOhlcBar,
+  MarketOhlcSnapshot,
+  MarketTradingSchedule,
   MarketDataStreamRequest,
   MarketDataStreams,
   MethodDefinition,
@@ -29,7 +36,16 @@ import type {
   StreamSubscribeOptions,
   Transaction,
 } from '@mnie/types'
-import type { BriskQuote, BriskTrade } from './brisk/protocol'
+import { formatPrice10, parseMarketReplayRequest, readMarketReplay } from './brisk/market-replay'
+import {
+  OHLC_INTERVAL_US,
+  type BriskBoard,
+  type BriskBoardOrders,
+  type BriskBoardRow,
+  type BriskMasterIssue,
+  type BriskQuote,
+  type BriskTrade,
+} from './brisk/protocol'
 import type { BriskRealtimeConnectOptions, BriskRealtimeConnection } from './brisk/realtime'
 import { connectRealtimeForClient } from './methods'
 import type { SbiClientMethods } from './methods/types'
@@ -566,11 +582,95 @@ export interface CreateProviderFromClientOptions {
   connectRealtime?: (options?: BriskRealtimeConnectOptions) => Promise<BriskRealtimeConnection>
 }
 
-const formatPrice10 = (price10: number | null | undefined): string | undefined => {
-  if (price10 === null || price10 === undefined || price10 <= 0) return undefined
+const formatPriceTenths = (price10: number): string => {
   const whole = Math.trunc(price10 / 10)
   const frac = Math.abs(price10 % 10)
   return frac === 0 ? String(whole) : `${whole}.${frac}`
+}
+const tokyoMarketTime = (date: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('invalid trading date')
+  const midnight = Date.parse(`${date}T00:00:00+09:00`)
+  if (new Date(midnight + 9 * 3_600_000).toISOString().slice(0, 10) !== date) {
+    throw new Error('invalid trading date')
+  }
+  return (microseconds: number) => {
+    if (!Number.isSafeInteger(microseconds) || microseconds < 0 || microseconds >= 86_400_000_000) {
+      throw new Error('invalid trading session time')
+    }
+    return new Date(midnight + microseconds / 1000).toISOString()
+  }
+}
+
+const mapTradingSchedule = ({ boot, schedule }: BriskRealtimeConnection): MarketTradingSchedule => {
+  const tradingDate = boot.tradingDate
+  const at = tokyoMarketTime(tradingDate)
+  const specialQuoteUpdateIntervalSeconds = schedule.sq_jump_interval
+  if (
+    !Number.isFinite(specialQuoteUpdateIntervalSeconds) ||
+    specialQuoteUpdateIntervalSeconds < 0
+  ) {
+    throw new Error('invalid special quote update interval')
+  }
+  return {
+    tradingDate,
+    venue: 'XTKS',
+    sessions: [
+      {
+        preOpenTime: at(schedule.morning_session_pre_open_time),
+        openTime: at(schedule.morning_session_open_time),
+        closeTime: at(schedule.morning_session_close_time),
+      },
+      {
+        preOpenTime: at(schedule.afternoon_session_pre_open_time),
+        openTime: at(schedule.afternoon_session_open_time),
+        preCloseTime: at(schedule.afternoon_session_pre_close_time),
+        closeTime: at(schedule.afternoon_session_close_time),
+      },
+    ],
+    specialQuoteUpdateIntervalSeconds,
+  }
+}
+
+const mapOhlcSnapshot = (
+  connection: BriskRealtimeConnection,
+  instrumentId: string,
+): MarketOhlcSnapshot => {
+  const {
+    boot: { tradingDate },
+    schedule,
+  } = connection
+  const at = tokyoMarketTime(tradingDate)
+  const morningOpen = schedule.morning_session_open_time
+  const morningCount = Math.trunc(
+    (schedule.morning_session_close_time - morningOpen) / OHLC_INTERVAL_US,
+  )
+  const bars: MarketOhlcBar[] = []
+  for (const [index, candle] of connection.ohlc(instrumentId).entries()) {
+    const closePrice = formatPrice10(candle.closePrice10)
+    if (closePrice === undefined) continue
+    const start =
+      index < morningCount
+        ? morningOpen + index * OHLC_INTERVAL_US
+        : schedule.afternoon_session_open_time + (index - morningCount) * OHLC_INTERVAL_US
+    const openPrice = formatPrice10(candle.openPrice10)
+    const highPrice = formatPrice10(candle.highPrice10)
+    const lowPrice = formatPrice10(candle.lowPrice10)
+    bars.push({
+      startTime: at(start),
+      endTime: at(start + OHLC_INTERVAL_US),
+      closePrice,
+      ...(openPrice === undefined ? {} : { openPrice, turnover: String(candle.turnover10 / 10) }),
+      ...(highPrice === undefined ? {} : { highPrice }),
+      ...(lowPrice === undefined ? {} : { lowPrice }),
+    })
+  }
+  return {
+    instrumentId,
+    venue: 'XTKS',
+    tradingDate,
+    intervalSeconds: OHLC_INTERVAL_US / 1_000_000,
+    bars,
+  }
 }
 
 const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
@@ -579,21 +679,149 @@ const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
   return 'unknown'
 }
 
-const mapBriskQuoteEvent = (quote: BriskQuote): MarketDataStreamEvent => ({
-  type: 'quote',
-  instrumentId: quote.code,
+const quoteSide = (side: number): MarketQuoteSide => {
+  if (side === 0) return 'buy'
+  if (side === 1) return 'sell'
+  throw new Error('invalid SBI market quote side')
+}
+
+const mapAuction = (
+  price10: number,
+  volume: number,
+  turnover10: number,
+  side: number,
+): MarketAuctionQuote | undefined => {
+  const price = formatPrice10(price10)
+  if (price === undefined) return undefined
+  return {
+    price,
+    volume: String(volume),
+    turnover: String(turnover10 / 10),
+    imbalanceSide: side === 2 ? 'balanced' : quoteSide(side),
+  }
+}
+
+const instrumentStatuses: Partial<Record<number, MarketInstrumentStatus>> = {
+  5: 'afternoon_trading',
+  6: 'pre_closing',
+  7: 'afternoon_closing',
+}
+
+const mapBriskQuoteEvent = (quote: BriskQuote, tradingDate: string): MarketDataStreamEvent => {
+  const vwap = formatPrice10(quote.vwap10)
+  const openingAuction = mapAuction(
+    quote.indicativeOpenPrice10,
+    quote.indicativeOpenVolume,
+    quote.indicativeOpenPrice10 * quote.indicativeOpenVolume,
+    quote.indicativeOpenImbalanceSide,
+  )
+  const referencePrice = formatPrice10(quote.referencePrice10)
+  const closingSpecialFillPrice = formatPrice10(quote.closingSpecialFillPrice10)
+  const indicativeAuction = mapAuction(
+    quote.indicativePrice10,
+    quote.indicativeVolume,
+    quote.indicativeTurnover10,
+    quote.indicativeImbalanceSide,
+  )
+  const closingAuction = mapAuction(
+    quote.closingIndicativePrice10,
+    quote.closingIndicativeVolume,
+    quote.closingIndicativeTurnover10,
+    quote.closingIndicativeImbalanceSide,
+  )
+  const instrumentStatus = instrumentStatuses[quote.issueStatus]
+  const renewalTime =
+    quote.specialQuoteTimeUs > 0
+      ? new Date(
+          Date.parse(`${tradingDate}T00:00:00+09:00`) + Math.trunc(quote.specialQuoteTimeUs / 1000),
+        ).toISOString()
+      : undefined
+  return {
+    type: 'quote',
+    instrumentId: quote.code,
+    venue: 'XTKS',
+    timestamp: new Date().toISOString(),
+    sourceTimeUs: quote.sourceTimeUs,
+    sourceSequence: quote.frame,
+    sourceLatestSequence: quote.maxFrame,
+    ...(formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10)
+      ? { lastPrice: formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10) }
+      : {}),
+    ...(formatPrice10(quote.bidPrice10) ? { bidPrice: formatPrice10(quote.bidPrice10) } : {}),
+    ...(formatPrice10(quote.askPrice10) ? { askPrice: formatPrice10(quote.askPrice10) } : {}),
+    ...(formatPrice10(quote.openPrice10) ? { openPrice: formatPrice10(quote.openPrice10) } : {}),
+    ...(formatPrice10(quote.highPrice10) ? { highPrice: formatPrice10(quote.highPrice10) } : {}),
+    ...(formatPrice10(quote.lowPrice10) ? { lowPrice: formatPrice10(quote.lowPrice10) } : {}),
+    ...(quote.projectedVolume > 0 ? { volume: String(quote.projectedVolume) } : {}),
+    ...(quote.isLastPricePredicted ? { isPredicted: true } : {}),
+    ...(vwap === undefined ? {} : { vwap }),
+    turnover: String(quote.turnover10 / 10),
+    ...(quote.quoteFlag === 2
+      ? {
+          specialQuote: {
+            side: quoteSide(quote.quoteSide),
+            ...(renewalTime === undefined ? {} : { renewalTime }),
+          },
+        }
+      : {}),
+    ...(quote.quoteFlag === 3
+      ? { continuousExecutionQuote: { side: quoteSide(quote.quoteSide) } }
+      : {}),
+    ...(indicativeAuction === undefined ? {} : { indicativeAuction }),
+    ...(closingAuction === undefined ? {} : { closingAuction }),
+    ...(openingAuction === undefined ? {} : { openingAuction }),
+    ...(referencePrice === undefined ? {} : { referencePrice }),
+    ...(closingSpecialFillPrice === undefined
+      ? {}
+      : {
+          closingSpecialFill: {
+            price: closingSpecialFillPrice,
+            side: quoteSide(quote.closingSpecialFillSide),
+          },
+        }),
+    ...(instrumentStatus === undefined ? {} : { instrumentStatus }),
+  }
+}
+
+const mapBoardOrders = ({ quantity, orderCount }: BriskBoardOrders) => ({
+  quantity: String(quantity),
+  orderCount: String(orderCount),
+})
+
+const mapBoardRow = ({ bid, ask, bidClose, askClose }: BriskBoardRow): MarketOrderBookRow => ({
+  bid: mapBoardOrders(bid),
+  ask: mapBoardOrders(ask),
+  bidClose: mapBoardOrders(bidClose),
+  askClose: mapBoardOrders(askClose),
+})
+
+const mapBriskPriceLimits = (issue: BriskMasterIssue) => ({
+  instrumentId: issue.code,
   venue: 'XTKS',
   timestamp: new Date().toISOString(),
-  ...(formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10)
-    ? { lastPrice: formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10) }
-    : {}),
-  ...(formatPrice10(quote.bidPrice10) ? { bidPrice: formatPrice10(quote.bidPrice10) } : {}),
-  ...(formatPrice10(quote.askPrice10) ? { askPrice: formatPrice10(quote.askPrice10) } : {}),
-  ...(formatPrice10(quote.openPrice10) ? { openPrice: formatPrice10(quote.openPrice10) } : {}),
-  ...(formatPrice10(quote.highPrice10) ? { highPrice: formatPrice10(quote.highPrice10) } : {}),
-  ...(formatPrice10(quote.lowPrice10) ? { lowPrice: formatPrice10(quote.lowPrice10) } : {}),
-  ...(quote.projectedVolume > 0 ? { volume: String(quote.projectedVolume) } : {}),
-  ...(quote.isLastPricePredicted ? { isPredicted: true } : {}),
+  referencePrice: formatPrice10(issue.basePrice10),
+  upperLimitPrice: formatPrice10(issue.limitUp10),
+  lowerLimitPrice: formatPrice10(issue.limitDown10),
+})
+
+const mapBriskMasterEvent = (issue: BriskMasterIssue): MarketDataStreamEvent => ({
+  type: 'instrument_master',
+  ...mapBriskPriceLimits(issue),
+  name: issue.name,
+  ...(Number.isSafeInteger(issue.lotSize) && issue.lotSize >= 0 ? { lotSize: issue.lotSize } : {}),
+  tickType: String(issue.tickType),
+})
+
+const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStreamEvent => ({
+  type: 'orderbook',
+  instrumentId: code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  market: mapBoardRow(book.market),
+  levels: book.levels.map(({ price10, ...row }) => ({
+    ...mapBoardRow(row),
+    price: formatPriceTenths(price10),
+  })),
 })
 
 const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
@@ -601,6 +829,8 @@ const mapBriskTradeEvent = (trade: BriskTrade): MarketDataStreamEvent => ({
   instrumentId: trade.code,
   venue: 'XTKS',
   timestamp: new Date().toISOString(),
+  sourceTimeUs: trade.timeUs,
+  sourceSequence: trade.frame,
   price: formatPrice10(trade.price10) ?? '0',
   quantity: String(trade.quantity),
   side: formatTradeSide(trade.side),
@@ -612,6 +842,43 @@ export const createProviderFromClient = (
 ): SbiSecProvider => {
   const briskLifetime = new AbortController()
   const briskConnections = new Set<Promise<unknown>>()
+  const openRealtime =
+    providerOptions.connectRealtime ??
+    ((options?: BriskRealtimeConnectOptions) => connectRealtimeForClient(client, options))
+  const connectRealtime = (options: BriskRealtimeConnectOptions) => {
+    const connecting = openRealtime(options)
+    const lifetime = connecting.then(
+      (connection) => connection.closed,
+      () => undefined,
+    )
+    briskConnections.add(lifetime)
+    void lifetime.then(() => briskConnections.delete(lifetime))
+    return connecting
+  }
+  const readMarketSnapshot = <Result>(
+    read: (connection: BriskRealtimeConnection) => Result,
+    issueCodes?: string[],
+  ): Promise<Result> => {
+    const signal = briskLifetime.signal
+    signal.throwIfAborted()
+    const reading = (async () => {
+      const connection = await connectRealtime({ issueCodes, signal })
+      try {
+        signal.throwIfAborted()
+        return read(connection)
+      } finally {
+        connection.close()
+        await connection.closed
+      }
+    })()
+    const settled = reading.then(
+      () => undefined,
+      () => undefined,
+    )
+    briskConnections.add(settled)
+    void settled.then(() => briskConnections.delete(settled))
+    return reading
+  }
   const projectedChanges = new Map<string, FinancialAssetChange[]>()
   const previewNoLimitPrices = new Map<string, string>()
   const profile = client.session.profile
@@ -667,6 +934,9 @@ export const createProviderFromClient = (
       'investments.orders.replace.preview',
       'investments.orders.replace',
       'investments.orders.cancel',
+      'investments.market.replay.get',
+      'investments.market.ohlc.get',
+      'investments.market.schedule.get',
       'market.index.major',
       'market.issue.chart',
       'market.issue.ticks',
@@ -780,6 +1050,47 @@ export const createProviderFromClient = (
       }
     },
     invoke: async (name, request) => {
+      if (name === 'investments.market.replay.get') {
+        const input = parseMarketReplayRequest(request)
+        briskLifetime.signal.throwIfAborted()
+        const connection = await connectRealtime({
+          issueCodes: [input.instrumentId],
+          retainQuoteHistory: input.frame !== 'latest',
+          signal: briskLifetime.signal,
+        })
+        try {
+          briskLifetime.signal.throwIfAborted()
+          return readMarketReplay(connection, input) as never
+        } finally {
+          connection.close()
+          await connection.closed
+        }
+      }
+      if (name === 'investments.market.ohlc.get' || name === 'investments.market.schedule.get') {
+        if (
+          !request ||
+          typeof request !== 'object' ||
+          !('venue' in request) ||
+          request.venue !== 'XTKS'
+        ) {
+          throw new Error('SBI market data requires venue XTKS')
+        }
+        if (name === 'investments.market.schedule.get') {
+          return (await readMarketSnapshot(mapTradingSchedule)) as never
+        }
+        if (
+          !('instrumentId' in request) ||
+          typeof request.instrumentId !== 'string' ||
+          !request.instrumentId.trim()
+        ) {
+          throw new Error('instrumentId is required')
+        }
+        const { instrumentId } = request
+        return (await readMarketSnapshot(
+          (connection) => mapOhlcSnapshot(connection, instrumentId),
+          [instrumentId],
+        )) as never
+      }
       if (name === 'market.index.major') return (await client.market.index.major()) as never
       if (name === 'market.issue.chart') {
         return (await client.market.issue.chart(request as IssueChartOptions)) as never
@@ -1278,10 +1589,6 @@ export const createProviderFromClient = (
         ?.filter(({ venue }) => venue === undefined || venue === 'XTKS')
         .map(({ instrumentId }) => instrumentId)
       const selected = issueCodes && new Set(issueCodes)
-      const connectRealtime =
-        providerOptions.connectRealtime ??
-        ((connectOptions?: BriskRealtimeConnectOptions) =>
-          connectRealtimeForClient(client, connectOptions))
 
       const generator = async function* (
         streamController: AbortController,
@@ -1314,7 +1621,19 @@ export const createProviderFromClient = (
           ...(issueCodes?.length ? { issueCodes } : {}),
           liveOnly: true,
           signal,
-          onQuote: (quote) => push(mapBriskQuoteEvent(quote)),
+          onMasterIssue:
+            !channels || channels.has('instrument_master')
+              ? (issue) => push(mapBriskMasterEvent(issue))
+              : undefined,
+          onIssueAdded: (issue) => push(mapBriskMasterEvent(issue)),
+          onPriceLimits: (issue) => push({ type: 'price_limits', ...mapBriskPriceLimits(issue) }),
+          onQuote: (quote, tradingDate) => push(mapBriskQuoteEvent(quote, tradingDate)),
+          ...(!channels || channels.has('orderbook')
+            ? {
+                onOrderBook: (code: string, book: BriskBoard) =>
+                  push(mapBriskOrderBookEvent(code, book)),
+              }
+            : {}),
           onTrade: (trade) => push(mapBriskTradeEvent(trade)),
           onHeartbeat: (serverTimeNanoseconds) =>
             push({
@@ -1345,13 +1664,6 @@ export const createProviderFromClient = (
           },
         })
 
-        const lifetime = connecting.then(
-          (connection) => connection.closed,
-          () => undefined,
-        )
-        briskConnections.add(lifetime)
-        void lifetime.then(() => briskConnections.delete(lifetime))
-
         signal.addEventListener('abort', wake, { once: true })
         let connection: BriskRealtimeConnection | undefined
         try {
@@ -1378,7 +1690,7 @@ export const createProviderFromClient = (
           signal.removeEventListener('abort', wake)
           streamController.abort()
           connection?.close()
-          await lifetime
+          await connection?.closed
         }
       }
 

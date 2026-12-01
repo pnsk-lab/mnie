@@ -1,3 +1,4 @@
+import { marketDataStreamChannels } from '@mnie/types'
 import { and, eq } from 'drizzle-orm'
 import { apiKeyVirtualAccounts } from '../db/schema'
 import { Hono } from 'hono'
@@ -12,7 +13,7 @@ import { getVirtualAccountTarget } from '../virtual-accounts'
 const filters = z
   .object({
     instruments: z.array(z.string().min(1)).optional(),
-    channels: z.array(z.enum(['quote', 'trade', 'status', 'heartbeat'])).optional(),
+    channels: z.array(z.enum(marketDataStreamChannels)).optional(),
     venues: z.array(z.string()).optional(),
   })
   .refine(

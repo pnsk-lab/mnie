@@ -6,6 +6,7 @@ import type {
   HistoryListResult,
   InvestmentOrder,
   InvestmentPosition,
+  MarketDataMethods,
   MethodDefinition,
   MethodMap,
   MethodName,
@@ -481,9 +482,9 @@ export interface MnieClient {
   /** Virtual accounts visible to the caller (`portfolio.accounts.list`). */
   accounts(): Promise<PublicFinancialAccount[]>
   /** Provider-shaped proxy whose invoke() calls `account.<method>`. */
-  account(accountId: string): FinancialProvider<MethodMap>
+  account(accountId: string): FinancialProvider<MethodMap & MarketDataMethods>
   /** Provider-shaped proxy whose invoke() calls `profile.<method>`. */
-  profile(profileId: string): FinancialProvider<MethodMap>
+  profile(profileId: string): FinancialProvider<MethodMap & MarketDataMethods>
   /** Starts or resumes provider authentication (owner only). */
   connectProfile(profileId: string): Promise<ProfileConnection>
   /** Completes an interactive provider authentication challenge (owner only). */

@@ -6,6 +6,8 @@ import {
   resolveBriskRealtimeRoute,
   resolveBriskWebSocketUrl,
 } from './realtime'
+import { createProviderFromClient } from '../provider'
+import { createMethodsFromSession } from '../methods'
 import { MASTER_RECORD_SIZE } from './protocol'
 
 describe('resolveBriskWebSocketUrl', () => {
@@ -110,10 +112,14 @@ test('initializes a finished session from the snapshot without a socket URL', as
         master: 'master',
         snapshot: 'snapshot',
         schedule_info: {
+          morning_session_pre_open_time: 0,
           morning_session_open_time: 0,
           morning_session_close_time: 0,
+          afternoon_session_pre_open_time: 0,
           afternoon_session_open_time: 0,
+          afternoon_session_pre_close_time: 20,
           afternoon_session_close_time: 30,
+          sq_jump_interval: 180,
         },
       }),
     ],
@@ -123,34 +129,122 @@ test('initializes a finished session from the snapshot without a socket URL', as
   const fetchMock = vi.fn(async (url: URL) => {
     const response = responses.get(url.pathname)
     if (!response) throw new Error(`unexpected path ${url.pathname}`)
-    return response
+    return response.clone()
   })
   vi.stubGlobal('fetch', fetchMock)
   try {
     const onQuote = vi.fn()
+    const onOrderBook = vi.fn()
     const onMarketFinished = vi.fn()
-    const connection = await BriskRealtimeConnection.connect(
-      {
-        mainSite: {
-          brisk: {
-            baseUrl: origin,
-            zenitaBaseUrl: origin,
-            cookieHeader: '',
-            authenticatedAt: new Date().toISOString(),
-          },
+    const session = {
+      mainSite: {
+        brisk: {
+          baseUrl: origin,
+          zenitaBaseUrl: origin,
+          cookieHeader: '',
+          authenticatedAt: new Date().toISOString(),
         },
-      } as Parameters<typeof BriskRealtimeConnection.connect>[0],
-      { onQuote, onMarketFinished },
-    )
+      },
+    } as Parameters<typeof BriskRealtimeConnection.connect>[0]
+    const connection = await BriskRealtimeConnection.connect(session, {
+      onQuote,
+      onOrderBook,
+      onMarketFinished,
+    })
 
     expect(connection.sessionDone).toBe(true)
     expect(connection.marketTimeUs).toBe(30)
     expect(connection.quote('1301')).toMatchObject({ frame: 7 })
     expect(onQuote).toHaveBeenCalledTimes(1)
+    expect(onOrderBook).toHaveBeenCalledExactlyOnceWith('1301', connection.orderBook('1301'))
     expect(onMarketFinished).toHaveBeenCalledTimes(1)
     expect(await connection.closed).toEqual({ code: 1000, reason: '' })
     expect(fetchMock).toHaveBeenCalledTimes(4)
-    connection.close()
+    const replayProvider = createProviderFromClient(createMethodsFromSession(session))
+    try {
+      const method = 'investments.market.replay.get'
+      const latest = await replayProvider.invoke(method, { instrumentId: '1301', frame: 'latest' })
+      expect(latest).toMatchObject({
+        tradingDate: '2026-12-01',
+        frame: 7,
+        latestFrame: 7,
+        quote: { sourceTimeUs: 30 },
+        orderBook: { levels: [] },
+      })
+      await expect(
+        replayProvider.invoke(method, {
+          instrumentId: '1301',
+          tradingDate: latest.tradingDate,
+          frame: latest.frame,
+        }),
+      ).resolves.toEqual(latest)
+    } finally {
+      await replayProvider.close()
+    }
+
+    const provider = createProviderFromClient(createMethodsFromSession(session), {
+      connectRealtime: async () => connection,
+    })
+    const close = vi.spyOn(connection, 'close')
+    const ohlc = vi.spyOn(connection, 'ohlc').mockReturnValue([
+      {
+        openPrice10: 1001,
+        highPrice10: 1020,
+        lowPrice10: 999,
+        closePrice10: 1010,
+        turnover10: 12345,
+      },
+      { openPrice10: 0, highPrice10: 0, lowPrice10: 0, closePrice10: 0, turnover10: 0 },
+      { openPrice10: 0, highPrice10: 0, lowPrice10: 0, closePrice10: 1032, turnover10: 0 },
+    ])
+    expect(await provider.invoke('investments.market.schedule.get', { venue: 'XTKS' })).toEqual({
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      sessions: [
+        {
+          preOpenTime: '2026-11-30T15:00:00.000Z',
+          openTime: '2026-11-30T15:00:00.000Z',
+          closeTime: '2026-11-30T15:00:00.000Z',
+        },
+        {
+          preOpenTime: '2026-11-30T15:00:00.000Z',
+          openTime: '2026-11-30T15:00:00.000Z',
+          preCloseTime: '2026-11-30T15:00:00.000Z',
+          closeTime: '2026-11-30T15:00:00.000Z',
+        },
+      ],
+      specialQuoteUpdateIntervalSeconds: 180,
+    })
+    expect(
+      await provider.invoke('investments.market.ohlc.get', { venue: 'XTKS', instrumentId: '1301' }),
+    ).toEqual({
+      venue: 'XTKS',
+      instrumentId: '1301',
+      tradingDate: '2026-12-01',
+      intervalSeconds: 300,
+      bars: [
+        {
+          startTime: '2026-11-30T15:00:00.000Z',
+          endTime: '2026-11-30T15:05:00.000Z',
+          openPrice: '100.1',
+          highPrice: '102',
+          lowPrice: '99.9',
+          closePrice: '101',
+          turnover: '1234.5',
+        },
+        {
+          startTime: '2026-11-30T15:10:00.000Z',
+          endTime: '2026-11-30T15:15:00.000Z',
+          closePrice: '103.2',
+        },
+      ],
+    })
+    expect(ohlc).toHaveBeenCalledWith('1301')
+    await expect(
+      provider.invoke('investments.market.schedule.get', { venue: 'XNAS' }),
+    ).rejects.toThrow('venue XTKS')
+    expect(close).toHaveBeenCalledTimes(2)
+    await provider.close()
   } finally {
     vi.unstubAllGlobals()
   }

@@ -1,12 +1,13 @@
 import { parseExceptionalSpecialQuote } from './special-quote'
 import { snapshotPrices10 } from './tick-prices'
 import { BriskBoardState } from './board-state'
-import type {
-  BriskBootData,
-  BriskMasterIssue,
-  BriskOhlc,
-  BriskScheduleInfo,
-  BriskTrade,
+import {
+  OHLC_INTERVAL_US,
+  type BriskBootData,
+  type BriskMasterIssue,
+  type BriskOhlc,
+  type BriskScheduleInfo,
+  type BriskTrade,
 } from './protocol'
 import {
   readSnapshotBoard,
@@ -48,7 +49,7 @@ export class BriskStockReplay {
     private readonly issueIds?: ReadonlySet<number>,
     private readonly schedule?: BriskScheduleInfo,
     boot?: BriskBootData,
-    private readonly retainQuoteHistory = false,
+    private readonly retainQuoteHistory: boolean | ReadonlySet<string> = false,
   ) {
     this.cursors = Array.from(initialFrames)
     const exceptions = new Map(
@@ -101,7 +102,7 @@ export class BriskStockReplay {
         this.closedIssues += 1
         this.marketFinished = true
       }
-      if (retainQuoteHistory) {
+      if (this.retainsHistory(issue.code)) {
         this.history.set(record.issueId, {
           restore,
           snapshotFrame: stock.frame,
@@ -112,6 +113,12 @@ export class BriskStockReplay {
         })
       }
     }
+  }
+
+  private retainsHistory(code: string) {
+    return typeof this.retainQuoteHistory === 'boolean'
+      ? this.retainQuoteHistory
+      : this.retainQuoteHistory.has(code)
   }
 
   addIssue(issue: BriskMasterIssue, frame = 0) {
@@ -156,7 +163,7 @@ export class BriskStockReplay {
         turnover10: 0,
       })),
     )
-    if (this.retainQuoteHistory) {
+    if (this.retainsHistory(issue.code)) {
       this.history.set(issue.issueId, {
         restore,
         snapshotFrame: 0,
@@ -177,7 +184,7 @@ export class BriskStockReplay {
   private updateOhlc(trade: BriskTrade) {
     const schedule = this.schedule
     if (!schedule) return
-    const interval = 300_000_000
+    const interval = OHLC_INTERVAL_US
     const morningOpen = schedule.morning_session_open_time
     const morningClose = schedule.morning_session_close_time
     const afternoonOpen = schedule.afternoon_session_open_time

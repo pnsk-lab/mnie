@@ -64,3 +64,14 @@ test('uses twice the renewal width after the morning close', () => {
     specialFillVolume: 300,
   })
 })
+
+test('reports balanced demand when auction quantities match', () => {
+  const market = Array<bigint>(15).fill(0n)
+  market[3] = 10n
+  market[10] = 10n
+  const board = { market, levels: new Map(), firstTick: 9, lastTick: 11 }
+  expect(indicativeAuction(board, 10, 9, 11, false, false)).toMatchObject({
+    volume: 10n,
+    imbalanceSide: 2,
+  })
+})

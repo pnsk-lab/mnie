@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { FinancialProvider, MethodMap } from '@mnie/types'
+import type { FinancialProvider, MarketReplaySnapshot, MethodMap } from '@mnie/types'
 import { connectMnie } from '../../../../packages/provider-mnie-server/src/index'
 import { createServerApp } from '../app'
 import type { ServerConfig } from '../config'
@@ -157,7 +157,7 @@ describe('WebSocket RPC boundaries', () => {
     expect(auth.status).toBe(200)
   })
 
-  test('serializes concurrent profile invocations on one provider session', async () => {
+  test('serializes provider calls and serves market data over WebSocket and REST', async () => {
     const profileId = 'concurrency-profile'
     const now = new Date()
     await db.insert(accountProfiles).values({
@@ -168,19 +168,58 @@ describe('WebSocket RPC boundaries', () => {
       createdAt: now,
       updatedAt: now,
     })
+    const ohlc = {
+      instrumentId: '1301',
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      intervalSeconds: 300,
+      bars: [],
+    }
+    const schedule = {
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      sessions: [{ openTime: '2026-12-01T00:00:00.000Z', closeTime: '2026-12-01T02:30:00.000Z' }],
+    }
     let active = 0
     let maximumActive = 0
+    const replayMethod = 'investments.market.replay.get'
+    const replayRequest = { instrumentId: '1301', tradingDate: '2026-12-01', frame: 7 }
+    const orders = { quantity: '9007199254740993', orderCount: '1' }
+    const replay = {
+      ...replayRequest,
+      venue: 'XTKS',
+      latestFrame: 9,
+      currency: 'JPY',
+      quote: { sourceTimeUs: 30, volume: '0', isPredicted: false },
+      orderBook: {
+        market: { bid: orders, ask: orders, closingBid: orders, closingAsk: orders },
+        levels: [],
+      },
+    } satisfies MarketReplaySnapshot
     const provider = {
       descriptor: { id: 'test-provider', name: 'Test provider' },
       accountId: 'test-account',
       capabilities: () => ['accounts:read'],
-      methods: () => ['accounts.list', 'balances.list', 'market.issue.search'],
+      methods: () => [
+        'accounts.list',
+        'balances.list',
+        'market.issue.search',
+        replayMethod,
+        'investments.market.ohlc.get',
+        'investments.market.schedule.get',
+      ],
       checkAvailability: async () => ({ ok: true }),
-      invoke: async (method: string) => {
+      invoke: async (method: string, request: unknown) => {
+        if (method === replayMethod) {
+          expect(request).toMatchObject(replayRequest)
+          return replay
+        }
         active += 1
         maximumActive = Math.max(maximumActive, active)
         await new Promise((resolve) => setTimeout(resolve, 10))
         active -= 1
+        if (method === 'investments.market.ohlc.get') return ohlc
+        if (method === 'investments.market.schedule.get') return schedule
         return method === 'balances.list'
           ? [
               {
@@ -225,17 +264,38 @@ describe('WebSocket RPC boundaries', () => {
         label: 'Concurrency account',
       })
       await bindApiKeyToVirtualAccount(db, apiKeyId, accountId, 'read')
-      const { socket } = await connect()
+      const sdk = await connectMnie({ baseURL: `http://localhost:${server.port}`, token })
       try {
-        const results = await Promise.all([
-          call(socket, 11, 'account.market.issue.search', { account: accountId, query: 'test' }),
-          call(socket, 12, 'account.market.issue.search', { account: accountId, query: 'test' }),
-          call(socket, 13, 'account.market.issue.search', { account: accountId, query: 'test' }),
+        const account = sdk.account(accountId)
+        const [bars, sessions] = await Promise.all([
+          account.invoke('investments.market.ohlc.get', { venue: 'XTKS', instrumentId: '1301' }),
+          account.invoke('investments.market.schedule.get', { venue: 'XTKS' }),
+          account.invoke('market.issue.search', { query: 'test' }),
         ])
-        for (const result of results) expect(result.error).toBeUndefined()
+        expect(bars).toEqual(ohlc)
+        expect(sessions).toEqual(schedule)
         expect(maximumActive).toBe(1)
       } finally {
-        socket.close()
+        sdk.close()
+      }
+      const ws = await connectMnie({ baseURL: server.url.href, token, WebSocket })
+      const rest = await connectMnie({ baseURL: server.url.href, token, transport: 'rest' })
+      try {
+        await expect(
+          ws.call('account.investments.market.replay.get', {
+            account: accountId,
+            ...replayRequest,
+          }),
+        ).resolves.toEqual(replay)
+        await expect(
+          rest.call('profile.investments.market.replay.get', {
+            profile: profileId,
+            ...replayRequest,
+          }),
+        ).resolves.toEqual(replay)
+      } finally {
+        await ws.close()
+        await rest.close()
       }
     } finally {
       providers.open = originalOpen

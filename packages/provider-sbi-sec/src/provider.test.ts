@@ -889,7 +889,7 @@ test('market subscriptions normalize events, filter channels and venues, and abo
       { instrumentId: '7203', venue: 'XTKS' },
       { instrumentId: '9984', venue: 'XNYS' },
     ],
-    channels: ['quote', 'trade', 'status'],
+    channels: ['quote', 'trade', 'orderbook', 'status', 'instrument_master', 'price_limits'],
   })[Symbol.asyncIterator]()
   const starting = iterator.next()
   const options = await subscription.promise
@@ -915,24 +915,213 @@ test('market subscriptions normalize events, filter channels and venues, and abo
     price: '1234.5',
     quantity: '100',
     side: 'buy',
+    sourceTimeUs: 0,
+    sourceSequence: 5,
+  })
+  const row = {
+    bid: { quantity: 9007199254740993n, orderCount: 7n },
+    ask: { quantity: 200n, orderCount: 3n },
+    bidClose: { quantity: 300n, orderCount: 4n },
+    askClose: { quantity: 400n, orderCount: 5n },
+  }
+  const book = {
+    frame: 5,
+    market: row,
+    levels: [
+      { ...row, price10: 12345 },
+      { ...row, price10: 12340 },
+    ],
+  }
+  const expectedRow = {
+    bid: { quantity: '9007199254740993', orderCount: '7' },
+    ask: { quantity: '200', orderCount: '3' },
+    bidClose: { quantity: '300', orderCount: '4' },
+    askClose: { quantity: '400', orderCount: '5' },
+  }
+  expect(options.onOrderBook).toBeDefined()
+  options.onOrderBook?.('9984', book)
+  options.onOrderBook?.('7203', book)
+  expect((await iterator.next()).value).toEqual({
+    type: 'orderbook',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    market: expectedRow,
+    levels: [
+      { ...expectedRow, price: '1234.5' },
+      { ...expectedRow, price: '1234' },
+    ],
   })
   // The adapter consumes quote fields from the transport, including its predicted price.
-  options.onQuote?.({
+  const briskQuote: BriskQuote = {
+    issueId: trade.issueId,
     code: trade.code,
+    frame: 7,
+    maxFrame: 9,
+    hasPreviousFrame: true,
+    hasNextFrame: false,
+    sourceTimeUs: 32_400_000_001,
+    lastPrice10: 12345,
     displayedLastPrice10: 12346,
     bidPrice10: 12340,
+    askPrice10: 12350,
+    openPrice10: 12000,
+    highPrice10: 12400,
+    lowPrice10: 12000,
     isLastPricePredicted: true,
-  } as BriskQuote)
+    projectedQuoteFlag: 2,
+    projectedQuoteSide: 1,
+    projectedVolume: 125,
+    projectedTurnover10: 1543150,
+    indicativePrice10: 12347,
+    indicativeVolume: 10,
+    indicativeTurnover10: 123470,
+    indicativeImbalanceSide: 2,
+    closingIndicativePrice10: 12346,
+    closingIndicativeVolume: 25,
+    closingIndicativeTurnover10: 308650,
+    closingIndicativeImbalanceSide: 0,
+    closingSpecialFillPrice10: 12344,
+    closingSpecialFillSide: 0,
+    quoteFlag: 2,
+    quoteSide: 1,
+    specialQuoteTimeUs: 54_180_123_456,
+    indicativeOpenPrice10: 12348,
+    indicativeOpenVolume: 15,
+    indicativeOpenImbalanceSide: 1,
+    referencePrice10: 12340,
+    volume: 100,
+    turnover10: 1234500,
+    vwap10: 12345,
+    issueStatus: 6,
+    isPreClosing: true,
+    isAfternoonClosing: false,
+  }
+  options.onQuote?.(briskQuote, '2026-12-01')
   expect((await iterator.next()).value).toMatchObject({
     type: 'quote',
     instrumentId: '7203',
     lastPrice: '1234.6',
     bidPrice: '1234',
+    sourceTimeUs: 32_400_000_001,
+    sourceSequence: 7,
+    sourceLatestSequence: 9,
     isPredicted: true,
+    vwap: '1234.5',
+    turnover: '123450',
+    instrumentStatus: 'pre_closing',
+    specialQuote: { side: 'sell', renewalTime: '2026-12-01T06:03:00.123Z' },
+    indicativeAuction: {
+      price: '1234.7',
+      volume: '10',
+      turnover: '12347',
+      imbalanceSide: 'balanced',
+    },
+    closingAuction: { price: '1234.6', volume: '25', turnover: '30865', imbalanceSide: 'buy' },
+    openingAuction: { price: '1234.8', volume: '15', turnover: '18522', imbalanceSide: 'sell' },
+    closingSpecialFill: { price: '1234.4', side: 'buy' },
+    referencePrice: '1234',
+  })
+  options.onQuote?.(
+    {
+      ...briskQuote,
+      quoteFlag: 3,
+      quoteSide: 0,
+      specialQuoteTimeUs: 0,
+      issueStatus: 0,
+      vwap10: 0,
+      turnover10: 0,
+      indicativePrice10: 0,
+      closingIndicativePrice10: 0,
+      closingSpecialFillPrice10: 0,
+    },
+    '2026-12-01',
+  )
+  const continuous = (await iterator.next()).value
+  expect(continuous).toMatchObject({ continuousExecutionQuote: { side: 'buy' }, turnover: '0' })
+  for (const key of [
+    'specialQuote',
+    'instrumentStatus',
+    'vwap',
+    'indicativeAuction',
+    'closingAuction',
+    'closingSpecialFill',
+  ]) {
+    expect(continuous).not.toHaveProperty(key)
+  }
+  const issue = {
+    issueId: 1,
+    code: '7203',
+    tickType: 3,
+    basePrice10: 12345,
+    limitUp10: 15000,
+    limitDown10: 10000,
+    lotSize: 100,
+    issueType: 1,
+    name: '銘柄名',
+  }
+  options.onMasterIssue?.(issue)
+  options.onPriceLimits?.({ ...issue, limitUp10: 16000 })
+  options.onIssueAdded?.({ ...issue, code: '9984' })
+  options.onIssueAdded?.({ ...issue, name: '追加銘柄' })
+  expect((await iterator.next()).value).toEqual({
+    type: 'instrument_master',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    referencePrice: '1234.5',
+    upperLimitPrice: '1500',
+    lowerLimitPrice: '1000',
+    name: '銘柄名',
+    lotSize: 100,
+    tickType: '3',
+  })
+  expect((await iterator.next()).value).toEqual({
+    type: 'price_limits',
+    instrumentId: '7203',
+    venue: 'XTKS',
+    timestamp: expect.any(String),
+    referencePrice: '1234.5',
+    upperLimitPrice: '1600',
+    lowerLimitPrice: '1000',
+  })
+  expect((await iterator.next()).value).toMatchObject({
+    type: 'instrument_master',
+    name: '追加銘柄',
   })
   const waiting = iterator.next()
   await provider.close()
   expect(await waiting).toMatchObject({ done: true })
   expect(options.signal?.aborted).toBe(true)
   expect(close).toHaveBeenCalled()
+})
+
+test('replay validates input and closes its connection after a failed lookup', async () => {
+  const { value } = client()
+  const close = vi.fn()
+  const quote = vi.fn(() => {
+    throw new Error('frame unavailable')
+  })
+  const connectRealtime = vi.fn(async () =>
+    Object.assign(Object.create(BriskRealtimeConnection.prototype), {
+      boot: { tradingDate: '2026-12-01' },
+      quote,
+      close,
+      closed: Promise.resolve({ code: 1000, reason: '' }),
+    }),
+  )
+  const provider = createProviderFromClient(value, { connectRealtime })
+  const method = 'investments.market.replay.get'
+  const request = { instrumentId: '1301', frame: 7, tradingDate: '2026-12-01' }
+  expect(provider.methods()).toContain(method)
+  await expect(provider.invoke(method, { ...request, frame: 0.5 })).rejects.toThrow('integer')
+  await expect(provider.invoke(method, { ...request, venue: 'XNYS' })).rejects.toThrow('XTKS')
+  expect(connectRealtime).not.toHaveBeenCalled()
+  await expect(provider.invoke(method, request)).rejects.toThrow('frame unavailable')
+  expect(connectRealtime).toHaveBeenCalledWith(
+    expect.objectContaining({ issueCodes: ['1301'], retainQuoteHistory: true }),
+  )
+  expect(quote).toHaveBeenCalledWith('1301', 7)
+  expect(close).toHaveBeenCalledOnce()
+  await provider.close()
 })

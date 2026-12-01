@@ -617,7 +617,52 @@ export interface OpenOrderSnapshot {
   failedScopes?: OpenOrderSnapshotScopeError[]
 }
 
-export type InvestmentMethods = {
+export interface MarketDataInstrument {
+  instrumentId: string
+  venue: string
+}
+
+export interface MarketTradingSession {
+  preOpenTime?: string
+  openTime: string
+  preCloseTime?: string
+  closeTime: string
+}
+
+export interface MarketTradingSchedule {
+  venue: string
+  /** Local trading date (YYYY-MM-DD). Session times are ISO 8601 timestamps. */
+  tradingDate: string
+  sessions: MarketTradingSession[]
+  specialQuoteUpdateIntervalSeconds?: number
+}
+
+export interface MarketOhlcBar {
+  startTime: string
+  endTime: string
+  /** Some feeds only provide a closing price for historical intervals. */
+  openPrice?: string
+  highPrice?: string
+  lowPrice?: string
+  closePrice: string
+  /** Traded value in the instrument's quote currency. */
+  turnover?: string
+}
+
+export interface MarketOhlcSnapshot extends MarketDataInstrument {
+  tradingDate: string
+  intervalSeconds: number
+  /** Intervals with trades in chronological order. The current interval can be incomplete. */
+  bars: MarketOhlcBar[]
+}
+
+export type MarketDataMethods = {
+  'investments.market.replay.get': MethodDefinition<MarketReplayRequest, MarketReplaySnapshot>
+  'investments.market.ohlc.get': MethodDefinition<MarketDataInstrument, MarketOhlcSnapshot>
+  'investments.market.schedule.get': MethodDefinition<{ venue: string }, MarketTradingSchedule>
+}
+
+export type InvestmentMethods = MarketDataMethods & {
   'investments.positions.list': MethodDefinition<
     PageRequest & { account?: string; positionType?: 'cash' | 'margin' },
     Page<InvestmentPosition>
@@ -747,7 +792,103 @@ export interface MarketDataStreamInstrument {
   venue?: string
 }
 
-export type MarketDataStreamChannel = 'quote' | 'trade' | 'status' | 'heartbeat'
+export const marketDataStreamChannels = [
+  'quote',
+  'trade',
+  'orderbook',
+  'status',
+  'heartbeat',
+  'instrument_master',
+  'price_limits',
+] as const
+
+export type MarketDataStreamChannel = (typeof marketDataStreamChannels)[number]
+
+export interface MarketOrderBookOrders {
+  /** Share quantity as a decimal integer string. */
+  quantity: string
+  /** Number of orders as a decimal integer string. */
+  orderCount: string
+}
+
+export interface MarketOrderBookRow {
+  bid: MarketOrderBookOrders
+  ask: MarketOrderBookOrders
+  /** Buy orders conditional on the close. */
+  bidClose: MarketOrderBookOrders
+  /** Sell orders conditional on the close. */
+  askClose: MarketOrderBookOrders
+}
+
+export interface MarketOrderBookLevel extends MarketOrderBookRow {
+  price: string
+}
+
+export interface MarketOrderBookEvent {
+  type: 'orderbook'
+  instrumentId: string
+  venue: string
+  timestamp: string
+  market: MarketOrderBookRow
+  /** Full snapshot of price levels with orders. */
+  levels: MarketOrderBookLevel[]
+}
+
+export interface MarketDataPriceLimits {
+  /** Decimal prices in the instrument's trading currency. Omitted when unavailable. */
+  referencePrice?: string
+  upperLimitPrice?: string
+  lowerLimitPrice?: string
+}
+
+/**
+ * Use `latest` to discover the loaded trading date and frame.
+ * A numbered frame is scoped to the instrument, venue and trading date.
+ * The provider rejects requests outside its available history.
+ */
+export type MarketReplayRequest = MarketDataStreamInstrument &
+  ({ frame: 'latest'; tradingDate?: never } | { frame: number; tradingDate: string })
+
+export interface MarketReplayOrders {
+  quantity: string
+  orderCount: string
+}
+
+export interface MarketReplayBookRow {
+  bid: MarketReplayOrders
+  ask: MarketReplayOrders
+  closingBid: MarketReplayOrders
+  closingAsk: MarketReplayOrders
+}
+
+export interface MarketReplaySnapshot {
+  instrumentId: string
+  venue: string
+  /** Exchange-local trading date, YYYY-MM-DD. */
+  tradingDate: string
+  frame: number
+  /** Latest frame available when the provider reconstructed this snapshot. */
+  latestFrame: number
+  /** Currency of all quote and order book prices. */
+  currency: string
+  quote: {
+    /** Exchange-local time in microseconds since midnight. */
+    sourceTimeUs: number
+    lastPrice?: string
+    displayedLastPrice?: string
+    bidPrice?: string
+    askPrice?: string
+    openPrice?: string
+    indicativePrice?: string
+    volume: string
+    isPredicted: boolean
+  }
+  orderBook: {
+    market: MarketReplayBookRow
+    /** Price levels in descending order. */
+    levels: (MarketReplayBookRow & { price: string })[]
+  }
+}
 
 export interface MarketDataStreamRequest {
   /** Instruments to subscribe to. Omit to receive the provider's default universe. */
@@ -756,11 +897,52 @@ export interface MarketDataStreamRequest {
   channels?: readonly MarketDataStreamChannel[]
 }
 
+export type MarketQuoteSide = 'buy' | 'sell'
+
+export interface MarketAuctionQuote {
+  price: string
+  volume: string
+  turnover: string
+  imbalanceSide: MarketQuoteSide | 'balanced'
+}
+
+export type MarketInstrumentStatus = 'afternoon_trading' | 'pre_closing' | 'afternoon_closing'
+
+export interface MarketDataSourceMetadata {
+  /** Source time as integer microseconds since midnight in the venue's local time. */
+  sourceTimeUs?: number
+  /** Source sequence number within this instrument's feed. */
+  sourceSequence?: number
+  /** Latest sequence number known to the source for this instrument. */
+  sourceLatestSequence?: number
+}
+
 export type MarketDataStreamEvent =
-  | {
+  | MarketOrderBookEvent
+  | (MarketDataPriceLimits & {
+      /** Current master record, emitted at subscription or when an instrument is added. */
+      type: 'instrument_master'
+      instrumentId: string
+      venue: string
+      timestamp: string
+      name: string
+      /** Number of units per trading lot, when available. */
+      lotSize?: number
+      /** Venue-specific identifier for the tick-size schedule. */
+      tickType: string
+    })
+  | (MarketDataPriceLimits & {
+      /** Replacement of the instrument's reference price and daily price limits. */
+      type: 'price_limits'
+      instrumentId: string
+      venue: string
+      timestamp: string
+    })
+  | (MarketDataSourceMetadata & {
       type: 'quote'
       instrumentId: string
       venue: string
+      /** Time the provider received the event, in ISO 8601 format. */
       timestamp: string
       lastPrice?: string
       bidPrice?: string
@@ -770,16 +952,37 @@ export type MarketDataStreamEvent =
       lowPrice?: string
       volume?: string
       isPredicted?: boolean
-    }
-  | {
+      /** Volume-weighted average price of executed trades. */
+      vwap?: string
+      /** Cumulative value of executed trades in the instrument's trading currency. */
+      turnover?: string
+      specialQuote?: {
+        side: MarketQuoteSide
+        /** Scheduled renewal time in ISO 8601, when announced. */
+        renewalTime?: string
+      }
+      continuousExecutionQuote?: { side: MarketQuoteSide }
+      /** Indicative match for regular orders. */
+      indicativeAuction?: MarketAuctionQuote
+      /** Indicative match including closing orders. */
+      closingAuction?: MarketAuctionQuote
+      /** Indicative opening match, including projections when the book does not cross. */
+      openingAuction?: MarketAuctionQuote
+      closingSpecialFill?: { price: string; side: MarketQuoteSide }
+      referencePrice?: string
+      /** Present when the source status has a common API equivalent. */
+      instrumentStatus?: MarketInstrumentStatus
+    })
+  | (MarketDataSourceMetadata & {
       type: 'trade'
       instrumentId: string
       venue: string
+      /** Time the provider received the event, in ISO 8601 format. */
       timestamp: string
       price: string
       quantity: string
       side?: 'buy' | 'sell' | 'unknown'
-    }
+    })
   | {
       type: 'status'
       state: 'ready' | 'market_finished' | 'closed'

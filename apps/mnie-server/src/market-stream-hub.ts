@@ -12,7 +12,13 @@ interface Subscriber {
   end(failed: boolean): void
 }
 
+type InstrumentMaster = Extract<MarketDataStreamEvent, { type: 'instrument_master' }>
+
+const encodeEvent = (event: MarketDataStreamEvent) =>
+  `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+
 interface Upstream {
+  master: Map<string, InstrumentMaster>
   controller: AbortController
   subscribers: Set<Subscriber>
   ready: Promise<AsyncIterable<MarketDataStreamEvent>>
@@ -36,7 +42,7 @@ export class MarketStreamHub {
       upstream = this.#upstreams.get(profileId)
     }
     if (!upstream) upstream = this.#start(profileId)
-    const { subscribers, controller } = upstream
+    const { subscribers, controller, master } = upstream
     let subscriber: Subscriber
     const unsubscribe = () => {
       signal.removeEventListener('abort', abort)
@@ -46,30 +52,26 @@ export class MarketStreamHub {
     const abort = () => subscriber.end(false)
     const channels = request.channels && new Set(request.channels)
     const instruments = request.instruments
+    const accepts = (event: MarketDataStreamEvent) =>
+      (!channels || channels.has(event.type)) &&
+      (!('instrumentId' in event) ||
+        !instruments ||
+        instruments.some(
+          ({ instrumentId, venue }) =>
+            instrumentId === event.instrumentId && (venue === undefined || venue === event.venue),
+        ))
     const body = new ReadableStream<Uint8Array>(
       {
         start(output) {
           subscriber = {
             send(event) {
-              if (channels && !channels.has(event.type)) return
-              if (
-                'instrumentId' in event &&
-                instruments &&
-                !instruments.some(
-                  ({ instrumentId, venue }) =>
-                    instrumentId === event.instrumentId &&
-                    (venue === undefined || venue === event.venue),
-                )
-              )
-                return
+              if (!accepts(event)) return
               if ((output.desiredSize ?? 0) <= 0) {
                 unsubscribe()
                 output.error(new Error('market stream client is not reading events'))
                 return
               }
-              output.enqueue(
-                encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`),
-              )
+              output.enqueue(encoder.encode(encodeEvent(event)))
             },
             end(failed) {
               unsubscribe()
@@ -81,6 +83,8 @@ export class MarketStreamHub {
               output.close()
             },
           }
+          const snapshot = [...master.values()].filter(accepts).map(encodeEvent).join('')
+          if (snapshot) output.enqueue(encoder.encode(snapshot))
           subscribers.add(subscriber)
           signal.addEventListener('abort', abort, { once: true })
         },
@@ -101,6 +105,7 @@ export class MarketStreamHub {
   #start(profileId: string): Upstream {
     const controller = new AbortController()
     const subscribers = new Set<Subscriber>()
+    const master = new Map<string, InstrumentMaster>()
     let opened: OpenProvider | undefined
     const ready = this.open(profileId).then((connection) => {
       opened = connection
@@ -117,6 +122,22 @@ export class MarketStreamHub {
         let sent = 0
         for await (const event of events) {
           if (controller.signal.aborted) break
+          if (event.type === 'instrument_master' || event.type === 'price_limits') {
+            const key = JSON.stringify([event.venue, event.instrumentId])
+            if (event.type === 'instrument_master') master.set(key, event)
+            else {
+              const previous = master.get(key)
+              if (previous) {
+                master.set(key, {
+                  ...previous,
+                  timestamp: event.timestamp,
+                  referencePrice: event.referencePrice,
+                  upperLimitPrice: event.upperLimitPrice,
+                  lowerLimitPrice: event.lowerLimitPrice,
+                })
+              }
+            }
+          }
           for (const subscriber of subscribers) subscriber.send(event)
           if (++sent % 64 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
         }
@@ -134,7 +155,7 @@ export class MarketStreamHub {
     })().catch((error: unknown) => {
       console.error('Failed to release market stream provider', error)
     })
-    const upstream = { controller, subscribers, ready, done }
+    const upstream = { controller, subscribers, master, ready, done }
     this.#upstreams.set(profileId, upstream)
     return upstream
   }
