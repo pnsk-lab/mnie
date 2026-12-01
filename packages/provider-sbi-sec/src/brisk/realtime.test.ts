@@ -9,8 +9,6 @@ import {
 import { createProviderFromClient } from '../provider'
 import { createMethodsFromSession } from '../methods'
 import { MASTER_RECORD_SIZE } from './protocol'
-import { createMethodsFromSession } from '../methods'
-import { createProviderFromClient } from '../provider'
 
 describe('resolveBriskWebSocketUrl', () => {
   test('resolves the boot realtime path against the API endpoint as wss', () => {
