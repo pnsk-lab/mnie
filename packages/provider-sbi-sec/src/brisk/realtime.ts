@@ -155,6 +155,7 @@ export class BriskRealtimeConnection {
     ws: WebSocket | undefined,
     decoder: BriskNativeDecoder,
     boot: BriskRealtimeBoot,
+    readonly schedule: BriskScheduleInfo,
   ) {
     this.ws = ws
     this.decoder = decoder
@@ -287,7 +288,7 @@ export class BriskRealtimeConnection {
       if (options.signal?.aborted) throw new Error('BRiSK realtime connection aborted')
       decoder.beginSnapshot()
       emitInitial()
-      const connection = new BriskRealtimeConnection(undefined, decoder, boot)
+      const connection = new BriskRealtimeConnection(undefined, decoder, boot, app.schedule_info)
       connection.resolveClosed({ code: 1000, reason: '' })
       return connection
     }
@@ -308,7 +309,7 @@ export class BriskRealtimeConnection {
       if (wsUrl.origin === brisk.baseUrl.replace(/^https:/, 'wss:'))
         headers.cookie = brisk.cookieHeader
       websocket = new WebSocket(wsUrl, 'flex', { headers, maxPayload: 64 * 1024 * 1024 })
-      connection = new BriskRealtimeConnection(websocket, decoder, boot)
+      connection = new BriskRealtimeConnection(websocket, decoder, boot, app.schedule_info)
       frameTableTimeout = setTimeout(() => {
         const error = new Error('BRiSK WebSocket timed out waiting for initial frame numbers')
         fail(error)

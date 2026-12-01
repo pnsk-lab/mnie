@@ -157,7 +157,7 @@ describe('WebSocket RPC boundaries', () => {
     expect(auth.status).toBe(200)
   })
 
-  test('serializes provider calls and serves market replay over WebSocket and REST', async () => {
+  test('serializes provider calls and serves market data over WebSocket and REST', async () => {
     const profileId = 'concurrency-profile'
     const now = new Date()
     await db.insert(accountProfiles).values({
@@ -168,6 +168,18 @@ describe('WebSocket RPC boundaries', () => {
       createdAt: now,
       updatedAt: now,
     })
+    const ohlc = {
+      instrumentId: '1301',
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      intervalSeconds: 300,
+      bars: [],
+    }
+    const schedule = {
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      sessions: [{ openTime: '2026-12-01T00:00:00.000Z', closeTime: '2026-12-01T02:30:00.000Z' }],
+    }
     let active = 0
     let maximumActive = 0
     const replayMethod = 'investments.market.replay.get'
@@ -188,7 +200,14 @@ describe('WebSocket RPC boundaries', () => {
       descriptor: { id: 'test-provider', name: 'Test provider' },
       accountId: 'test-account',
       capabilities: () => ['accounts:read'],
-      methods: () => ['accounts.list', 'balances.list', 'market.issue.search', replayMethod],
+      methods: () => [
+        'accounts.list',
+        'balances.list',
+        'market.issue.search',
+        replayMethod,
+        'investments.market.ohlc.get',
+        'investments.market.schedule.get',
+      ],
       checkAvailability: async () => ({ ok: true }),
       invoke: async (method: string, request: unknown) => {
         if (method === replayMethod) {
@@ -199,6 +218,8 @@ describe('WebSocket RPC boundaries', () => {
         maximumActive = Math.max(maximumActive, active)
         await new Promise((resolve) => setTimeout(resolve, 10))
         active -= 1
+        if (method === 'investments.market.ohlc.get') return ohlc
+        if (method === 'investments.market.schedule.get') return schedule
         return method === 'balances.list'
           ? [
               {
@@ -243,17 +264,19 @@ describe('WebSocket RPC boundaries', () => {
         label: 'Concurrency account',
       })
       await bindApiKeyToVirtualAccount(db, apiKeyId, accountId, 'read')
-      const { socket } = await connect()
+      const sdk = await connectMnie({ baseURL: `http://localhost:${server.port}`, token })
       try {
-        const results = await Promise.all([
-          call(socket, 11, 'account.market.issue.search', { account: accountId, query: 'test' }),
-          call(socket, 12, 'account.market.issue.search', { account: accountId, query: 'test' }),
-          call(socket, 13, 'account.market.issue.search', { account: accountId, query: 'test' }),
+        const account = sdk.account(accountId)
+        const [bars, sessions] = await Promise.all([
+          account.invoke('investments.market.ohlc.get', { venue: 'XTKS', instrumentId: '1301' }),
+          account.invoke('investments.market.schedule.get', { venue: 'XTKS' }),
+          account.invoke('market.issue.search', { query: 'test' }),
         ])
-        for (const result of results) expect(result.error).toBeUndefined()
+        expect(bars).toEqual(ohlc)
+        expect(sessions).toEqual(schedule)
         expect(maximumActive).toBe(1)
       } finally {
-        socket.close()
+        sdk.close()
       }
       const ws = await connectMnie({ baseURL: server.url.href, token, WebSocket })
       const rest = await connectMnie({ baseURL: server.url.href, token, transport: 'rest' })

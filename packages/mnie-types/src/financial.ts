@@ -617,8 +617,52 @@ export interface OpenOrderSnapshot {
   failedScopes?: OpenOrderSnapshotScopeError[]
 }
 
-export type InvestmentMethods = {
+export interface MarketDataInstrument {
+  instrumentId: string
+  venue: string
+}
+
+export interface MarketTradingSession {
+  preOpenTime?: string
+  openTime: string
+  preCloseTime?: string
+  closeTime: string
+}
+
+export interface MarketTradingSchedule {
+  venue: string
+  /** Local trading date (YYYY-MM-DD). Session times are ISO 8601 timestamps. */
+  tradingDate: string
+  sessions: MarketTradingSession[]
+  specialQuoteUpdateIntervalSeconds?: number
+}
+
+export interface MarketOhlcBar {
+  startTime: string
+  endTime: string
+  /** Some feeds only provide a closing price for historical intervals. */
+  openPrice?: string
+  highPrice?: string
+  lowPrice?: string
+  closePrice: string
+  /** Traded value in the instrument's quote currency. */
+  turnover?: string
+}
+
+export interface MarketOhlcSnapshot extends MarketDataInstrument {
+  tradingDate: string
+  intervalSeconds: number
+  /** Intervals with trades in chronological order. The current interval can be incomplete. */
+  bars: MarketOhlcBar[]
+}
+
+export type MarketDataMethods = {
   'investments.market.replay.get': MethodDefinition<MarketReplayRequest, MarketReplaySnapshot>
+  'investments.market.ohlc.get': MethodDefinition<MarketDataInstrument, MarketOhlcSnapshot>
+  'investments.market.schedule.get': MethodDefinition<{ venue: string }, MarketTradingSchedule>
+}
+
+export type InvestmentMethods = MarketDataMethods & {
   'investments.positions.list': MethodDefinition<
     PageRequest & { account?: string; positionType?: 'cash' | 'margin' },
     Page<InvestmentPosition>

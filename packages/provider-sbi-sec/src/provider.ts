@@ -23,6 +23,9 @@ import type {
   MarketOrderBookRow,
   MarketInstrumentStatus,
   MarketQuoteSide,
+  MarketOhlcBar,
+  MarketOhlcSnapshot,
+  MarketTradingSchedule,
   MarketDataStreamRequest,
   MarketDataStreams,
   MethodDefinition,
@@ -34,13 +37,14 @@ import type {
   Transaction,
 } from '@mnie/types'
 import { formatPrice10, parseMarketReplayRequest, readMarketReplay } from './brisk/market-replay'
-import type {
-  BriskBoard,
-  BriskBoardOrders,
-  BriskBoardRow,
-  BriskMasterIssue,
-  BriskQuote,
-  BriskTrade,
+import {
+  OHLC_INTERVAL_US,
+  type BriskBoard,
+  type BriskBoardOrders,
+  type BriskBoardRow,
+  type BriskMasterIssue,
+  type BriskQuote,
+  type BriskTrade,
 } from './brisk/protocol'
 import type { BriskRealtimeConnectOptions, BriskRealtimeConnection } from './brisk/realtime'
 import { connectRealtimeForClient } from './methods'
@@ -583,6 +587,92 @@ const formatPriceTenths = (price10: number): string => {
   const frac = Math.abs(price10 % 10)
   return frac === 0 ? String(whole) : `${whole}.${frac}`
 }
+const tokyoMarketTime = (date: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('invalid trading date')
+  const midnight = Date.parse(`${date}T00:00:00+09:00`)
+  if (new Date(midnight + 9 * 3_600_000).toISOString().slice(0, 10) !== date) {
+    throw new Error('invalid trading date')
+  }
+  return (microseconds: number) => {
+    if (!Number.isSafeInteger(microseconds) || microseconds < 0 || microseconds >= 86_400_000_000) {
+      throw new Error('invalid trading session time')
+    }
+    return new Date(midnight + microseconds / 1000).toISOString()
+  }
+}
+
+const mapTradingSchedule = ({ boot, schedule }: BriskRealtimeConnection): MarketTradingSchedule => {
+  const tradingDate = boot.tradingDate
+  const at = tokyoMarketTime(tradingDate)
+  const specialQuoteUpdateIntervalSeconds = schedule.sq_jump_interval
+  if (
+    !Number.isFinite(specialQuoteUpdateIntervalSeconds) ||
+    specialQuoteUpdateIntervalSeconds < 0
+  ) {
+    throw new Error('invalid special quote update interval')
+  }
+  return {
+    tradingDate,
+    venue: 'XTKS',
+    sessions: [
+      {
+        preOpenTime: at(schedule.morning_session_pre_open_time),
+        openTime: at(schedule.morning_session_open_time),
+        closeTime: at(schedule.morning_session_close_time),
+      },
+      {
+        preOpenTime: at(schedule.afternoon_session_pre_open_time),
+        openTime: at(schedule.afternoon_session_open_time),
+        preCloseTime: at(schedule.afternoon_session_pre_close_time),
+        closeTime: at(schedule.afternoon_session_close_time),
+      },
+    ],
+    specialQuoteUpdateIntervalSeconds,
+  }
+}
+
+const mapOhlcSnapshot = (
+  connection: BriskRealtimeConnection,
+  instrumentId: string,
+): MarketOhlcSnapshot => {
+  const {
+    boot: { tradingDate },
+    schedule,
+  } = connection
+  const at = tokyoMarketTime(tradingDate)
+  const morningOpen = schedule.morning_session_open_time
+  const morningCount = Math.trunc(
+    (schedule.morning_session_close_time - morningOpen) / OHLC_INTERVAL_US,
+  )
+  const bars: MarketOhlcBar[] = []
+  for (const [index, candle] of connection.ohlc(instrumentId).entries()) {
+    const closePrice = formatPrice10(candle.closePrice10)
+    if (closePrice === undefined) continue
+    const start =
+      index < morningCount
+        ? morningOpen + index * OHLC_INTERVAL_US
+        : schedule.afternoon_session_open_time + (index - morningCount) * OHLC_INTERVAL_US
+    const openPrice = formatPrice10(candle.openPrice10)
+    const highPrice = formatPrice10(candle.highPrice10)
+    const lowPrice = formatPrice10(candle.lowPrice10)
+    bars.push({
+      startTime: at(start),
+      endTime: at(start + OHLC_INTERVAL_US),
+      closePrice,
+      ...(openPrice === undefined ? {} : { openPrice, turnover: String(candle.turnover10 / 10) }),
+      ...(highPrice === undefined ? {} : { highPrice }),
+      ...(lowPrice === undefined ? {} : { lowPrice }),
+    })
+  }
+  return {
+    instrumentId,
+    venue: 'XTKS',
+    tradingDate,
+    intervalSeconds: OHLC_INTERVAL_US / 1_000_000,
+    bars,
+  }
+}
+
 const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
   if (side === 1) return 'buy'
   if (side === 2) return 'sell'
@@ -765,6 +855,30 @@ export const createProviderFromClient = (
     void lifetime.then(() => briskConnections.delete(lifetime))
     return connecting
   }
+  const readMarketSnapshot = <Result>(
+    read: (connection: BriskRealtimeConnection) => Result,
+    issueCodes?: string[],
+  ): Promise<Result> => {
+    const signal = briskLifetime.signal
+    signal.throwIfAborted()
+    const reading = (async () => {
+      const connection = await connectRealtime({ issueCodes, signal })
+      try {
+        signal.throwIfAborted()
+        return read(connection)
+      } finally {
+        connection.close()
+        await connection.closed
+      }
+    })()
+    const settled = reading.then(
+      () => undefined,
+      () => undefined,
+    )
+    briskConnections.add(settled)
+    void settled.then(() => briskConnections.delete(settled))
+    return reading
+  }
   const projectedChanges = new Map<string, FinancialAssetChange[]>()
   const previewNoLimitPrices = new Map<string, string>()
   const profile = client.session.profile
@@ -821,6 +935,8 @@ export const createProviderFromClient = (
       'investments.orders.replace',
       'investments.orders.cancel',
       'investments.market.replay.get',
+      'investments.market.ohlc.get',
+      'investments.market.schedule.get',
       'market.index.major',
       'market.issue.chart',
       'market.issue.ticks',
@@ -949,6 +1065,31 @@ export const createProviderFromClient = (
           connection.close()
           await connection.closed
         }
+      }
+      if (name === 'investments.market.ohlc.get' || name === 'investments.market.schedule.get') {
+        if (
+          !request ||
+          typeof request !== 'object' ||
+          !('venue' in request) ||
+          request.venue !== 'XTKS'
+        ) {
+          throw new Error('SBI market data requires venue XTKS')
+        }
+        if (name === 'investments.market.schedule.get') {
+          return (await readMarketSnapshot(mapTradingSchedule)) as never
+        }
+        if (
+          !('instrumentId' in request) ||
+          typeof request.instrumentId !== 'string' ||
+          !request.instrumentId.trim()
+        ) {
+          throw new Error('instrumentId is required')
+        }
+        const { instrumentId } = request
+        return (await readMarketSnapshot(
+          (connection) => mapOhlcSnapshot(connection, instrumentId),
+          [instrumentId],
+        )) as never
       }
       if (name === 'market.index.major') return (await client.market.index.major()) as never
       if (name === 'market.issue.chart') {

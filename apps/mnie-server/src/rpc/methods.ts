@@ -81,6 +81,8 @@ export const PUBLIC_READ_METHODS = new Set([
   'investments.charts.get',
   'investments.orderRules.get',
   'investments.market.indexes',
+  'investments.market.ohlc.get',
+  'investments.market.schedule.get',
   'investments.markets.list',
   'market.index.major',
   'market.issue.board',
