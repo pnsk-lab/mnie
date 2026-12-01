@@ -18,11 +18,7 @@ import type {
   InvestmentOrderRules,
   InvestmentPosition,
   InvestmentTrade,
-  MarketAuctionQuote,
   MarketDataStreamEvent,
-  MarketOrderBookRow,
-  MarketInstrumentStatus,
-  MarketQuoteSide,
   MarketOhlcBar,
   MarketOhlcSnapshot,
   MarketTradingSchedule,
@@ -36,12 +32,17 @@ import type {
   StreamSubscribeOptions,
   Transaction,
 } from '@mnie/types'
-import { formatPrice10, parseMarketReplayRequest, readMarketReplay } from './brisk/market-replay'
+import {
+  formatPrice10,
+  formatPriceTenths,
+  mapBriskBoardRow,
+  mapBriskQuoteFields,
+  parseMarketReplayRequest,
+  readMarketReplay,
+} from './brisk/market-replay'
 import {
   OHLC_INTERVAL_US,
   type BriskBoard,
-  type BriskBoardOrders,
-  type BriskBoardRow,
   type BriskMasterIssue,
   type BriskQuote,
   type BriskTrade,
@@ -582,11 +583,6 @@ export interface CreateProviderFromClientOptions {
   connectRealtime?: (options?: BriskRealtimeConnectOptions) => Promise<BriskRealtimeConnection>
 }
 
-const formatPriceTenths = (price10: number): string => {
-  const whole = Math.trunc(price10 / 10)
-  const frac = Math.abs(price10 % 10)
-  return frac === 0 ? String(whole) : `${whole}.${frac}`
-}
 const tokyoMarketTime = (date: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('invalid trading date')
   const midnight = Date.parse(`${date}T00:00:00+09:00`)
@@ -679,120 +675,15 @@ const formatTradeSide = (side: number): 'buy' | 'sell' | 'unknown' => {
   return 'unknown'
 }
 
-const quoteSide = (side: number): MarketQuoteSide => {
-  if (side === 0) return 'buy'
-  if (side === 1) return 'sell'
-  throw new Error('invalid SBI market quote side')
-}
-
-const mapAuction = (
-  price10: number,
-  volume: number,
-  turnover10: number,
-  side: number,
-): MarketAuctionQuote | undefined => {
-  const price = formatPrice10(price10)
-  if (price === undefined) return undefined
-  return {
-    price,
-    volume: String(volume),
-    turnover: String(turnover10 / 10),
-    imbalanceSide: side === 2 ? 'balanced' : quoteSide(side),
-  }
-}
-
-const instrumentStatuses: Partial<Record<number, MarketInstrumentStatus>> = {
-  5: 'afternoon_trading',
-  6: 'pre_closing',
-  7: 'afternoon_closing',
-}
-
-const mapBriskQuoteEvent = (quote: BriskQuote, tradingDate: string): MarketDataStreamEvent => {
-  const vwap = formatPrice10(quote.vwap10)
-  const openingAuction = mapAuction(
-    quote.indicativeOpenPrice10,
-    quote.indicativeOpenVolume,
-    quote.indicativeOpenPrice10 * quote.indicativeOpenVolume,
-    quote.indicativeOpenImbalanceSide,
-  )
-  const referencePrice = formatPrice10(quote.referencePrice10)
-  const closingSpecialFillPrice = formatPrice10(quote.closingSpecialFillPrice10)
-  const indicativeAuction = mapAuction(
-    quote.indicativePrice10,
-    quote.indicativeVolume,
-    quote.indicativeTurnover10,
-    quote.indicativeImbalanceSide,
-  )
-  const closingAuction = mapAuction(
-    quote.closingIndicativePrice10,
-    quote.closingIndicativeVolume,
-    quote.closingIndicativeTurnover10,
-    quote.closingIndicativeImbalanceSide,
-  )
-  const instrumentStatus = instrumentStatuses[quote.issueStatus]
-  const renewalTime =
-    quote.specialQuoteTimeUs > 0
-      ? new Date(
-          Date.parse(`${tradingDate}T00:00:00+09:00`) + Math.trunc(quote.specialQuoteTimeUs / 1000),
-        ).toISOString()
-      : undefined
-  return {
-    type: 'quote',
-    instrumentId: quote.code,
-    venue: 'XTKS',
-    timestamp: new Date().toISOString(),
-    sourceTimeUs: quote.sourceTimeUs,
-    sourceSequence: quote.frame,
-    sourceLatestSequence: quote.maxFrame,
-    ...(formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10)
-      ? { lastPrice: formatPrice10(quote.displayedLastPrice10 || quote.lastPrice10) }
-      : {}),
-    ...(formatPrice10(quote.bidPrice10) ? { bidPrice: formatPrice10(quote.bidPrice10) } : {}),
-    ...(formatPrice10(quote.askPrice10) ? { askPrice: formatPrice10(quote.askPrice10) } : {}),
-    ...(formatPrice10(quote.openPrice10) ? { openPrice: formatPrice10(quote.openPrice10) } : {}),
-    ...(formatPrice10(quote.highPrice10) ? { highPrice: formatPrice10(quote.highPrice10) } : {}),
-    ...(formatPrice10(quote.lowPrice10) ? { lowPrice: formatPrice10(quote.lowPrice10) } : {}),
-    ...(quote.projectedVolume > 0 ? { volume: String(quote.projectedVolume) } : {}),
-    ...(quote.isLastPricePredicted ? { isPredicted: true } : {}),
-    ...(vwap === undefined ? {} : { vwap }),
-    turnover: String(quote.turnover10 / 10),
-    ...(quote.quoteFlag === 2
-      ? {
-          specialQuote: {
-            side: quoteSide(quote.quoteSide),
-            ...(renewalTime === undefined ? {} : { renewalTime }),
-          },
-        }
-      : {}),
-    ...(quote.quoteFlag === 3
-      ? { continuousExecutionQuote: { side: quoteSide(quote.quoteSide) } }
-      : {}),
-    ...(indicativeAuction === undefined ? {} : { indicativeAuction }),
-    ...(closingAuction === undefined ? {} : { closingAuction }),
-    ...(openingAuction === undefined ? {} : { openingAuction }),
-    ...(referencePrice === undefined ? {} : { referencePrice }),
-    ...(closingSpecialFillPrice === undefined
-      ? {}
-      : {
-          closingSpecialFill: {
-            price: closingSpecialFillPrice,
-            side: quoteSide(quote.closingSpecialFillSide),
-          },
-        }),
-    ...(instrumentStatus === undefined ? {} : { instrumentStatus }),
-  }
-}
-
-const mapBoardOrders = ({ quantity, orderCount }: BriskBoardOrders) => ({
-  quantity: String(quantity),
-  orderCount: String(orderCount),
-})
-
-const mapBoardRow = ({ bid, ask, bidClose, askClose }: BriskBoardRow): MarketOrderBookRow => ({
-  bid: mapBoardOrders(bid),
-  ask: mapBoardOrders(ask),
-  bidClose: mapBoardOrders(bidClose),
-  askClose: mapBoardOrders(askClose),
+const mapBriskQuoteEvent = (quote: BriskQuote, tradingDate: string): MarketDataStreamEvent => ({
+  type: 'quote',
+  instrumentId: quote.code,
+  venue: 'XTKS',
+  timestamp: new Date().toISOString(),
+  sourceTimeUs: quote.sourceTimeUs,
+  sourceSequence: quote.frame,
+  sourceLatestSequence: quote.maxFrame,
+  ...mapBriskQuoteFields(quote, tradingDate),
 })
 
 const mapBriskPriceLimits = (issue: BriskMasterIssue) => ({
@@ -817,9 +708,9 @@ const mapBriskOrderBookEvent = (code: string, book: BriskBoard): MarketDataStrea
   instrumentId: code,
   venue: 'XTKS',
   timestamp: new Date().toISOString(),
-  market: mapBoardRow(book.market),
+  market: mapBriskBoardRow(book.market),
   levels: book.levels.map(({ price10, ...row }) => ({
-    ...mapBoardRow(row),
+    ...mapBriskBoardRow(row),
     price: formatPriceTenths(price10),
   })),
 })
