@@ -1,3 +1,4 @@
+import { clockContexts, packClockResiduals, unpackClockResiduals } from './archive-time-entropy'
 import { transformTimeColumns } from './archive-time'
 
 const issueLimit = 8192
@@ -100,12 +101,59 @@ function estimateOrigins(ids: Uint16Array, relative: Float64Array, frequency: Ui
   return origins
 }
 
+// Adjacent instruments that have both been absent for many rows provide
+// observations of the same exchange clock. Fit each instrument between its
+// preceding and following neighbors, discounting outliers at batch boundaries.
+function alignOrigins(
+  ids: Uint16Array,
+  relative: Float64Array,
+  frequency: Uint32Array,
+  contexts: Uint8Array,
+  origins: Float64Array,
+) {
+  const start = new Uint32Array(issueLimit)
+  let total = 0
+  for (let id = 0; id < issueLimit; id++) {
+    start[id] = total
+    total += frequency[id]!
+  }
+  const lower = new Float64Array(ids.length)
+  const upper = new Float64Array(ids.length)
+  for (let pass = 0; pass < 4; pass++) {
+    const leftEnds = start.slice()
+    const rightEnds = start.slice()
+    for (let i = 1; i < ids.length; i++) {
+      if (contexts[i]! < 12 || contexts[i - 1]! < 12) continue
+      const a = ids[i - 1]!,
+        b = ids[i]!
+      const difference = relative[i]! - relative[i - 1]!
+      lower[leftEnds[b]!++] = origins[a]! - difference
+      upper[rightEnds[a]!++] = origins[b]! + difference
+    }
+    for (let id = 0; id < issueLimit; id++) {
+      const begin = start[id]!
+      if (leftEnds[id] === begin || rightEnds[id] === begin) continue
+      const left = lower.subarray(begin, leftEnds[id])
+      const right = upper.subarray(begin, rightEnds[id])
+      left.sort()
+      right.sort()
+      const low = left[Math.floor(left.length * 0.825)]!
+      const high = right[Math.floor(right.length * 0.175)]!
+      origins[id] = Math.max(
+        -clockLimit,
+        Math.min(2 * clockLimit, Math.round((origins[id]! + 1.5 * (low + high)) / 4)),
+      )
+    }
+  }
+}
+
 function changeClock(
   shapes: Uint8Array,
   ids: Uint16Array,
   times: Uint8Array[],
   origins: number[] | Uint8Array,
   initial?: Float64Array,
+  contexts?: Uint8Array,
 ) {
   const clock = new Float64Array(issueLimit)
   const last = new Uint32Array(issueLimit)
@@ -139,7 +187,7 @@ function changeClock(
       }
     } else {
       // Within a short burst the wire deltas already cluster around a few hundred µs.
-      if (row + 1 - seen >= 128) {
+      if (row + 1 - seen >= 128 || (contexts && contexts[row]! & 1 && row + 1 - seen >= 4)) {
         const predicted = previous - clock[id]!
         if (initial) {
           let residual = (((delta - predicted) % modulus) + modulus) % modulus
@@ -178,15 +226,17 @@ export function encodeCycleTimes(
   })
   if (overflow) return undefined
   const origins = estimateOrigins(ids, relative, frequency)
+  const contexts = clockContexts(ids)
+  alignOrigins(ids, relative, frequency, contexts, origins)
   const offsets: number[] = []
-  changeClock(shapes, ids, input, offsets, origins)
-  const grouped = transformTimeColumns(shapes, ids, input, false)
-  const lastLane = Buffer.allocUnsafe(4 + offsets.length + grouped[5]!.length)
-  lastLane.writeUInt32LE(offsets.length)
+  changeClock(shapes, ids, input, offsets, origins, contexts)
+  const packed = packClockResiduals(shapes, contexts, input)
+  if (!packed) return undefined
+  const lastLane = Buffer.allocUnsafe(4 + offsets.length)
+  lastLane.writeUInt32LE(0x80000000 + offsets.length)
   lastLane.set(offsets, 4)
-  lastLane.set(grouped[5]!, 4 + offsets.length)
-  grouped[5] = lastLane
-  return grouped
+  packed[5] = lastLane
+  return packed
 }
 
 export function decodeCycleTimes(
@@ -196,11 +246,16 @@ export function decodeCycleTimes(
 ) {
   const side = times[5]
   if (ids.length > maxRows || !side || side.length < 4) throw invalid()
-  const size = new DataView(side.buffer, side.byteOffset, 4).getUint32(0, true)
+  const tag = new DataView(side.buffer, side.byteOffset, 4).getUint32(0, true)
+  const packed = tag >= 0x80000000
+  const size = tag & 0x7fffffff
   if (size > 7 * issueLimit || size > side.length - 4) throw invalid()
   const grouped = times.slice()
   grouped[5] = side.subarray(4 + size)
-  const restored = transformTimeColumns(shapes, ids, grouped, true)
-  changeClock(shapes, ids, restored, side.subarray(4, 4 + size))
+  const contexts = packed ? clockContexts(ids) : undefined
+  const restored = contexts
+    ? unpackClockResiduals(shapes, contexts, grouped)
+    : transformTimeColumns(shapes, ids, grouped, true)
+  changeClock(shapes, ids, restored, side.subarray(4, 4 + size), undefined, contexts)
   return restored
 }

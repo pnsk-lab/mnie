@@ -1,4 +1,4 @@
 {
   "extends": "@repo/tsconfig/tsconfig.json",
-  "include": ["src/**/*.ts", "benchmark.ts"]
+  "include": ["src/**/*.ts", "benchmark*.ts"]
 }

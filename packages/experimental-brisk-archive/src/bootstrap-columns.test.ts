@@ -72,9 +72,55 @@ describe('bootstrap columns', () => {
     for (let offset = 0; offset < source.length; offset += fixture.length)
       fixture.copy(source, offset)
     const columns = encodeSnapshotColumns(source, schedule)!
-    expect(columns.readUInt32LE(0)).toBe(0x32435342)
+    expect(columns.readUInt32LE(0)).toBe(0x33435342)
     expect(Buffer.compare(decodeSnapshotColumns(columns, schedule), source)).toBe(0)
     expect(() => decodeSnapshotColumns(columns.subarray(0, 8), schedule)).toThrow('layout')
+  })
+
+  test('reads BSC2 grouped history with original bar values', () => {
+    // A fixed record containing one trade. BSC2 stores its time and side in
+    // buckets selected by the frame gap and the previous price field.
+    const header = Buffer.alloc(4 + 1170 * 4)
+    header.write('BSC2')
+    const bytes: number[] = []
+    for (const [field, value] of [
+      [0, 26],
+      [1, 0],
+      [2, 0],
+      [3, 0],
+      [4, 0],
+      [5, 0],
+      [6, 0],
+      [7, 0],
+      [8, 0],
+      [9, 0],
+      [10, 0],
+      [11, 0],
+      [12, 1],
+      [13, 0],
+      [14, 0],
+      [15, 0],
+      [16, 0],
+      [17, 0],
+      [18, 0],
+      [19, 0],
+      [78, 1],
+      [79, 2],
+      [80, 3],
+      [81, 4],
+      [87, 5],
+      [104, 1],
+    ] as const) {
+      header.writeUInt32LE(1, 4 + field * 40)
+      bytes.push(value)
+    }
+    const raw = Buffer.alloc(26)
+    raw[0] = 26
+    raw[12] = 1
+    raw.set([1, 2, 3, 4, 5, 1], 20)
+    expect(decodeSnapshotColumns(Buffer.concat([header, Buffer.from(bytes)]), schedule)).toEqual(
+      raw,
+    )
   })
 
   test('selects a raw block for small or unrecognized snapshots', () => {

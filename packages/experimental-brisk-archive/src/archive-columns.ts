@@ -1,7 +1,7 @@
 import { streamRecordLength, type BriskFeedEvent } from '@mnie/provider-sbi-sec/brisk'
 
 import { encodeCycleTimes, decodeCycleTimes } from './archive-cycle-times'
-import { encodeEntropyColumns, decodeEntropyColumns } from './archive-entropy'
+import { encodeEntropyColumns, unpackEntropyColumns } from './archive-entropy'
 import {
   decodeIssueCycles,
   encodeIssueCycles,
@@ -246,7 +246,7 @@ export function encodeArchiveEvents(events: readonly BriskArchiveEvent[]) {
     packed.set(column, offset)
     offset += column.length
   }
-  return encodeEntropyColumns(packed)
+  return encodeEntropyColumns(packed, issues)
 }
 
 function transformMarketColumns(
@@ -340,7 +340,7 @@ function restorePacket(columns: InputColumn[], size: number, readIssue: () => nu
 }
 
 export function* decodeArchiveEvents(bytes: Uint8Array): Generator<BriskArchiveEvent> {
-  const packed: Uint8Array = decodeEntropyColumns(bytes)
+  const { packed, issues: boardIssues } = unpackEntropyColumns(bytes)
   if (packed.length < tableSize) throw new Error('truncated BRiSK archive column table')
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
   const format = view.getUint32(0, true)
@@ -355,7 +355,7 @@ export function* decodeArchiveEvents(bytes: Uint8Array): Generator<BriskArchiveE
     throw new Error('invalid BRiSK archive column flags')
   if (packed.length < prefix + tableSize) throw new Error('truncated BRiSK archive column table')
   let offset = prefix + tableSize
-  const data = Array.from({ length: columnCount }, (_, index) => {
+  const data: Uint8Array[] = Array.from({ length: columnCount }, (_, index) => {
     const start = offset
     offset += view.getUint32(prefix + 4 * index, true)
     if (offset > packed.length) throw new Error('invalid BRiSK archive column size')
@@ -363,7 +363,8 @@ export function* decodeArchiveEvents(bytes: Uint8Array): Generator<BriskArchiveE
   })
   if (offset !== packed.length) throw new Error('unexpected bytes after BRiSK archive columns')
   const issues = cycles
-    ? decodeIssueCycles(data[lane.issueLow]!, data[lane.issueHigh]!, data[lane.timeLow]!.length)
+    ? (boardIssues ??
+      decodeIssueCycles(data[lane.issueLow]!, data[lane.issueHigh]!, data[lane.timeLow]!.length))
     : prefix
       ? readRankedIssues(
           new InputColumn(data[lane.issueLow]!),

@@ -1,11 +1,13 @@
+import { BookFlow } from './archive-book-flow'
+import { decodeIssueCycles } from './archive-issues'
+import { RangeDecoder, RangeEncoder } from './archive-range'
 // A binary range coder for order-book fields. Separate probability trees let the
 // side, field widths and preceding group flags predict the next byte.
 const columnCount = 106
 const tableSize = columnCount * 4
+const flowMagic = 0x32454242 // BBE2
 const entropyMagic = 0x31454242 // BBE1
 const maxSize = 128 * 1024 * 1024
-const rangeFloor = 1 << 24
-const wordBase = 2 ** 32
 const selected = [35, 36, 42, 43, 58, 59, 44, 60, 51, 67] as const
 const untouched = Array.from({ length: columnCount }, (_, i) => i).filter(
   (index) => !selected.some((value) => value === index),
@@ -18,6 +20,20 @@ class BoardProbabilities {
   readonly peer = new Uint16Array(selected.length * 65536).fill(1024)
   readonly weights = new Uint8Array(selected.length * 65536).fill(12)
   readonly previous = new Uint8Array(selected.length)
+
+  byte(model: number, context: number, value: number, coder: RangeEncoder | RangeDecoder) {
+    const base = (model * 256 + context) * 256
+    const peer = (model * 256 + (((context * 33) ^ this.previous[model]!) & 255)) * 256
+    let node = 1
+    for (let shift = 7; shift >= 0; shift--) {
+      const p = this.estimate(base + node, peer + node)
+      const bit = coder.bit(p, (value >>> shift) & 1)
+      this.update(base + node, peer + node, p, bit)
+      node = node * 2 + bit
+    }
+    this.previous[model] = node - 256
+    return node - 256
+  }
 
   estimate(index: number, other: number) {
     const weight = this.weights[index]!
@@ -34,117 +50,13 @@ class BoardProbabilities {
   }
 }
 
-class RangeEncoder {
-  private range = 0xffffffff
-  private low = 0
-  private pending = 1
-  private cache = 0
-  private used = 0
-  private readonly model = new BoardProbabilities()
-  constructor(private readonly output: Uint8Array) {}
-
-  private shift() {
-    const low = this.low >>> 0
-    const carry = Number(this.low >= wordBase)
-    if (low < 0xff000000 || carry) {
-      let head = this.cache
-      do {
-        this.output[this.used++] = head + carry
-        head = 255
-      } while (--this.pending)
-      this.cache = low >>> 24
-    }
-    this.pending++
-    this.low = (low & 0xffffff) * 256
-  }
-
-  byte(model: number, context: number, value: number) {
-    const base = (model * 256 + context) * 256
-    const peerBase = (model * 256 + (((context * 33) ^ this.model.previous[model]!) & 255)) * 256
-    let node = 1
-    for (let shift = 7; shift >= 0; shift--) {
-      const bit = (value >>> shift) & 1
-      const index = base + node
-      const p = this.model.estimate(index, peerBase + node)
-      const bound = (this.range >>> 11) * p
-      if (bit) {
-        this.low += bound
-        this.range -= bound
-      } else {
-        this.range = bound
-      }
-      this.model.update(index, peerBase + node, p, bit)
-      if (this.range < rangeFloor) {
-        this.range *= 256
-        this.shift()
-      }
-      node = node * 2 + bit
-    }
-    this.model.previous[model] = value
-    return value
-  }
-
-  finish() {
-    for (let i = 0; i < 5; i++) this.shift()
-    return this.used <= this.output.length ? this.output.subarray(0, this.used) : undefined
-  }
-}
-
-class RangeDecoder {
-  private range = 0xffffffff
-  private code = 0
-  private consumed = 0
-  private readonly model = new BoardProbabilities()
-
-  constructor(private readonly input: Uint8Array) {
-    if (this.take() !== 0) throw new Error('invalid BRiSK range prefix')
-    for (let i = 0; i < 4; i++) this.code = this.code * 256 + this.take()
-  }
-
-  private take() {
-    const next = this.input[this.consumed++]
-    if (next === undefined) throw new Error('truncated BRiSK range stream')
-    return next
-  }
-
-  byte(model: number, context: number) {
-    const base = (model * 256 + context) * 256
-    const peerBase = (model * 256 + (((context * 33) ^ this.model.previous[model]!) & 255)) * 256
-    let node = 1
-    while (node < 256) {
-      const index = base + node
-      const p = this.model.estimate(index, peerBase + node)
-      const bound = (this.range >>> 11) * p
-      const bit = Number(this.code >= bound)
-      if (bit) {
-        this.code -= bound
-        this.range -= bound
-      } else {
-        this.range = bound
-      }
-      this.model.update(index, peerBase + node, p, bit)
-      if (this.range < rangeFloor) {
-        this.range *= 256
-        this.code = this.code * 256 + this.take()
-      }
-      node = node * 2 + bit
-    }
-    this.model.previous[model] = node - 256
-    return node - 256
-  }
-
-  finish() {
-    if (this.consumed !== this.input.length || this.code !== 0)
-      throw new Error('invalid BRiSK range terminator')
-  }
-}
-
 type Transfer = (model: number, context: number) => number
 
-function visitBoard(shapes: Uint8Array, byte: Transfer) {
+function visitBoard(shapes: Uint8Array, byte: Transfer, flow?: BookFlow) {
   let previous = 0
   let lastBid = 0
   for (const shape of shapes) {
+    if (shape) flow?.nextIssue()
     if (!(shape & 8)) continue
     let first = 1
     for (;;) {
@@ -177,6 +89,7 @@ function visitBoard(shapes: Uint8Array, byte: Transfer) {
       if (flags & 1) break
     }
   }
+  flow?.finish()
 }
 
 function partition(header: Buffer, output: Buffer, prefix: number) {
@@ -201,7 +114,7 @@ function columnPrefix(input: Buffer) {
   return 0
 }
 
-export function encodeEntropyColumns(bytes: Uint8Array): Buffer {
+export function encodeEntropyColumns(bytes: Uint8Array, knownIssues?: Uint16Array): Buffer {
   const packed = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const prefixBytes = columnPrefix(packed)
   const headerBytes = prefixBytes + tableSize
@@ -209,21 +122,31 @@ export function encodeEntropyColumns(bytes: Uint8Array): Buffer {
   if (packed.readUInt32LE(prefixBytes + 35 * 4) < 4096) return packed
   const columns = partition(packed, packed, prefixBytes)
   const original = selected.reduce((total, i) => total + columns[i]!.length, 0)
+  const useFlow = prefixBytes === 8 && columns[6]!.length > 0
+  const issues = useFlow
+    ? (knownIssues ?? decodeIssueCycles(columns[6]!, columns[7]!, columns[8]!.length))
+    : undefined
+  const flow = issues ? new BookFlow(issues) : undefined
+  const probabilities = flow ?? new BoardProbabilities()
   const coder = new RangeEncoder(Buffer.allocUnsafe(original))
   const cursors = new Uint32Array(selected.length)
-  visitBoard(columns[3]!, (model, context) => {
-    const column = columns[selected[model]!]!
-    const value = column[cursors[model]!]
-    if (value === undefined) throw new Error('truncated BRiSK entropy column')
-    cursors[model]!++
-    return coder.byte(model, context, value)
-  })
+  visitBoard(
+    columns[3]!,
+    (model, context) => {
+      const column = columns[selected[model]!]!
+      const value = column[cursors[model]!]
+      if (value === undefined) throw new Error('truncated BRiSK entropy column')
+      cursors[model]!++
+      return probabilities.byte(model, context, value, coder, true)
+    },
+    flow,
+  )
   if (selected.some((c, m) => cursors[m] !== columns[c]!.length))
     throw new Error('unused BRiSK entropy column')
   const compressed = coder.finish()
   if (!compressed || compressed.length + 8 >= original) return packed
   const prefix = Buffer.allocUnsafe(8)
-  prefix.writeUInt32LE(entropyMagic, 0)
+  prefix.writeUInt32LE(useFlow ? flowMagic : entropyMagic, 0)
   prefix.writeUInt32LE(packed.length, 4)
   return Buffer.concat([
     prefix,
@@ -233,12 +156,14 @@ export function encodeEntropyColumns(bytes: Uint8Array): Buffer {
   ])
 }
 
-export function decodeEntropyColumns(bytes: Uint8Array): Buffer {
+export function unpackEntropyColumns(bytes: Uint8Array): { packed: Buffer; issues?: Uint16Array } {
   const packed = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (packed.length < 4 || packed.readUInt32LE(0) !== entropyMagic) return packed
+  if (packed.length < 4) return { packed }
+  const magic = packed.readUInt32LE(0)
+  if (magic !== entropyMagic && magic !== flowMagic) return { packed }
   const prefixBytes = columnPrefix(packed.subarray(8))
   const headerBytes = prefixBytes + tableSize
-  if (!prefixBytes || packed.length < 8 + headerBytes)
+  if (!prefixBytes || (magic === flowMagic && prefixBytes !== 8) || packed.length < 8 + headerBytes)
     throw new Error('truncated BRiSK entropy header')
   const size = packed.readUInt32LE(4)
   if (size < headerBytes || size > maxSize || packed.length >= size)
@@ -260,19 +185,33 @@ export function decodeEntropyColumns(bytes: Uint8Array): Buffer {
     packed.copy(column, 0, start, start + column.length)
     start += column.length
   }
+  const issues =
+    magic === flowMagic
+      ? decodeIssueCycles(columns[6]!, columns[7]!, columns[8]!.length)
+      : undefined
+  const flow = issues ? new BookFlow(issues) : undefined
+  const probabilities = flow ?? new BoardProbabilities()
   const coder = new RangeDecoder(packed.subarray(start))
   const cursors = new Uint32Array(selected.length)
-  visitBoard(columns[3]!, (model, context) => {
-    const column = columns[selected[model]!]!
-    const pos = cursors[model]!
-    if (pos >= column.length) throw new Error('invalid BRiSK entropy column bound')
-    cursors[model] = pos + 1
-    const value = coder.byte(model, context)
-    column[pos] = value
-    return value
-  })
+  visitBoard(
+    columns[3]!,
+    (model, context) => {
+      const column = columns[selected[model]!]!
+      const pos = cursors[model]!
+      if (pos >= column.length) throw new Error('invalid BRiSK entropy column bound')
+      cursors[model] = pos + 1
+      const value = probabilities.byte(model, context, 0, coder, false)
+      column[pos] = value
+      return value
+    },
+    flow,
+  )
   if (selected.some((c, m) => cursors[m] !== columns[c]!.length))
     throw new Error('unused BRiSK entropy column')
   coder.finish()
-  return output
+  return { packed: output, issues }
+}
+
+export function decodeEntropyColumns(bytes: Uint8Array): Buffer {
+  return unpackEntropyColumns(bytes).packed
 }

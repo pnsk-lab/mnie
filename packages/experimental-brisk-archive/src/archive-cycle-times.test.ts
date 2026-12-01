@@ -48,3 +48,27 @@ test('declines data outside the bounded calibration window', () => {
   expect(encodeCycleTimes(shapes, ids, lanes)).toBeUndefined()
   expect(encodeCycleTimes(shapes, new Uint16Array((1 << 20) + 1), lanes)).toBeUndefined()
 })
+
+test('restores a calibrated BRC4 clock block written before range coding', () => {
+  const shapes = new Uint8Array(130).fill(1)
+  const ids = new Uint16Array(130).fill(7)
+  ids[0] = ids[129] = 5
+  // The old recurrence layout stores 127 short gaps, one long gap, then the two
+  // first sightings. Both origin increments are +100 in signed varint form.
+  const orderedLow = Uint8Array.from([...Array<number>(127).fill(1), 2, 0, 0])
+  const empty = new Uint8Array(0)
+  const old = [
+    orderedLow,
+    new Uint8Array(130),
+    new Uint8Array(130),
+    empty,
+    empty,
+    Uint8Array.of(4, 0, 0, 0, 200, 1, 200, 1),
+  ]
+  const actual = decodeCycleTimes(shapes, ids, old)
+  const expectedLow = new Uint8Array(130).fill(1, 2, 129)
+  expectedLow[129] = 4
+  const expectedMid = new Uint8Array(130)
+  expectedMid[129] = 7
+  expect(actual).toEqual([expectedLow, expectedMid, new Uint8Array(130), empty, empty, empty])
+})

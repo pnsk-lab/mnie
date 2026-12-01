@@ -3,6 +3,7 @@ import {
   scheduleOhlcCount,
   type BriskScheduleInfo,
 } from '@mnie/provider-sbi-sec/brisk'
+import { SnapshotTradeBars } from './snapshot-trade-bars'
 import { maxArchiveBlockSize } from './archive-storage'
 
 /** Transpose the fixed-width security master without interpreting text, padding, or flags. */
@@ -38,6 +39,9 @@ const legacyFields = field.tail + 1
 const timeByFrame = legacyFields
 const sideByPrice = timeByFrame + 16
 const groupedLanes = (sideByPrice + 16) * varintWidth
+const priceByFlow = sideByPrice + 64
+const flowLanes = (priceByFlow + 18) * varintWidth
+const barMagic = 0x33435342 // BSC3 predicts OHLC and volume from the snapshot's own trades.
 const groupedMagic = 0x32435342 // BSC2, greater than any valid legacy lane length.
 
 class InvalidSnapshot extends Error {
@@ -50,7 +54,15 @@ type TransferByte = (lane: number, position: number) => number
 
 // Walk the same wire grammar in both directions. Every visit moves exactly one
 // original byte, including bytes skipped by the SDK's high-level market decoder.
-function walkSnapshot(size: number, ohlcCount: number, grouped: boolean, transfer: TransferByte) {
+function walkSnapshot(
+  size: number,
+  ohlcCount: number,
+  version: number,
+  transfer: TransferByte,
+  prediction?: { data: Uint8Array; schedule: BriskScheduleInfo; restore: boolean },
+) {
+  const grouped = version === groupedMagic || version === barMagic
+  const flow = version === barMagic
   let cursor = 0
   let end = size
   function byte(lane: number) {
@@ -91,11 +103,16 @@ function walkSnapshot(size: number, ohlcCount: number, grouped: boolean, transfe
     const historyLimit = fixed32(12)
     fixed32(16)
 
+    let openDelta = 0
+    let barStart = 0
     if (flags & 1) {
-      fields(field.state, 13)
+      fields(field.state, 3)
+      openDelta = integer(field.state + 3)
+      fields(field.state + 4, 9)
       if (flags & 0x1000) integer(field.state + 16)
       fields(field.state + 13, 3)
       fields(field.session, 4)
+      barStart = cursor
       for (let i = 0; i < ohlcCount; i++) fields(field.ohlc, flags & 4 ? 1 : 6)
       fields(field.specialQuote, 6)
       const series = integer(field.specialQuote + 6)
@@ -110,13 +127,33 @@ function walkSnapshot(size: number, ohlcCount: number, grouped: boolean, transfe
     }
     if (historyLimit) {
       const trades = Math.min(integer(field.trade), historyLimit)
+      // The table is per instrument. It is bounded by the section already read.
+      const bars =
+        prediction && barStart && trades && ohlcCount <= 4096
+          ? new SnapshotTradeBars(ohlcCount, prediction.schedule, openDelta)
+          : undefined
+      let previousSide = 0,
+        previousMove = 0
       for (let i = 0; i < trades; i++) {
         const frame = integer(field.trade + 1)
-        const price = integer(field.trade + 2)
-        integer(field.trade + 3)
-        integer(grouped ? timeByFrame + 32 - Math.clz32(Math.min(frame, 32767)) : field.trade + 4)
-        integer(grouped ? sideByPrice + Math.min(price, 15) : field.trade + 5)
+        const gap = frame < 2 ? frame : frame < 5 ? 2 : frame < 16 ? 3 : frame < 128 ? 4 : 5
+        const price = integer(flow ? priceByFlow + 3 * gap + previousMove : field.trade + 2)
+        previousMove = price === 0 ? 0 : price & 64 ? 2 : 1
+        const lots = integer(field.trade + 3)
+        const deltaUs = integer(
+          grouped ? timeByFrame + 32 - Math.clz32(Math.min(frame, 32767)) : field.trade + 4,
+        )
+        const priceBucket = Math.min(price, 15)
+        const side = integer(
+          grouped
+            ? sideByPrice + (flow ? 4 * priceBucket + previousSide : priceBucket)
+            : field.trade + 5,
+        )
+        previousSide = side & 3
+        bars?.add(price, lots, deltaUs)
       }
+      if (bars && prediction)
+        bars.transform(prediction.data, barStart, !!(flags & 4), prediction.restore)
     }
     while (cursor < end) byte(field.tail * varintWidth)
   }
@@ -126,16 +163,23 @@ function walkSnapshot(size: number, ohlcCount: number, grouped: boolean, transfe
 export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskScheduleInfo) {
   const grouped = input.length >= 1024 * 1024
   const prefix = grouped ? 4 : 0
-  const laneCount = grouped ? groupedLanes : legacyFields * varintWidth
+  const laneCount = grouped ? flowLanes : legacyFields * varintWidth
   const headerSize = prefix + 4 * laneCount
   if (input.length <= headerSize || input.length > maxArchiveBlockSize - headerSize) return
   const count = scheduleOhlcCount(schedule)
   const sizes = new Uint32Array(laneCount)
+  if (grouped) input = Uint8Array.from(input)
   try {
-    walkSnapshot(input.length, count, grouped, (lane, position) => {
-      sizes[lane]!++
-      return input[position]!
-    })
+    walkSnapshot(
+      input.length,
+      count,
+      grouped ? barMagic : 0,
+      (lane, position) => {
+        sizes[lane]!++
+        return input[position]!
+      },
+      grouped ? { data: input, schedule, restore: false } : undefined,
+    )
   } catch (error) {
     if (error instanceof InvalidSnapshot) return
     throw error
@@ -143,13 +187,13 @@ export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskSchedule
   const out = Buffer.allocUnsafe(input.length + headerSize)
   const next = new Uint32Array(laneCount)
   let start = headerSize
-  if (grouped) out.writeUInt32LE(groupedMagic)
+  if (grouped) out.writeUInt32LE(barMagic)
   for (const [lane, size] of sizes.entries()) {
     out.writeUInt32LE(size, prefix + lane * 4)
     next[lane] = start
     start += size
   }
-  walkSnapshot(input.length, count, grouped, (lane, position) => {
+  walkSnapshot(input.length, count, grouped ? barMagic : 0, (lane, position) => {
     const value = input[position]!
     out[next[lane]!++] = value
     return value
@@ -160,9 +204,11 @@ export function encodeSnapshotColumns(input: Uint8Array, schedule: BriskSchedule
 export function decodeSnapshotColumns(input: Uint8Array, schedule: BriskScheduleInfo) {
   if (input.length < 4 || input.length > maxArchiveBlockSize) throw new InvalidSnapshot()
   const header = new DataView(input.buffer, input.byteOffset, input.byteLength)
-  const grouped = header.getUint32(0, true) === groupedMagic
+  const version = header.getUint32(0, true)
+  const grouped = version === groupedMagic || version === barMagic
   const prefix = grouped ? 4 : 0
-  const laneCount = grouped ? groupedLanes : legacyFields * varintWidth
+  const laneCount =
+    version === barMagic ? flowLanes : grouped ? groupedLanes : legacyFields * varintWidth
   const headerSize = prefix + 4 * laneCount
   if (input.length < headerSize) throw new InvalidSnapshot()
   const next = new Uint32Array(laneCount)
@@ -177,13 +223,19 @@ export function decodeSnapshotColumns(input: Uint8Array, schedule: BriskSchedule
   }
   if (start !== input.length) throw new InvalidSnapshot()
   const out = Buffer.allocUnsafe(input.length - headerSize)
-  walkSnapshot(out.length, scheduleOhlcCount(schedule), grouped, (lane, position) => {
-    const offset = next[lane]!
-    if (offset >= ends[lane]!) throw new InvalidSnapshot()
-    next[lane] = offset + 1
-    const value = input[offset]!
-    out[position] = value
-    return value
-  })
+  walkSnapshot(
+    out.length,
+    scheduleOhlcCount(schedule),
+    version,
+    (lane, position) => {
+      const offset = next[lane]!
+      if (offset >= ends[lane]!) throw new InvalidSnapshot()
+      next[lane] = offset + 1
+      const value = input[offset]!
+      out[position] = value
+      return value
+    },
+    version === barMagic ? { data: out, schedule, restore: true } : undefined,
+  )
   return out
 }

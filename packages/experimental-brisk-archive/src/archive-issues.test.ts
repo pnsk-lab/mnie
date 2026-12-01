@@ -31,3 +31,31 @@ test('declines small and high-cardinality blocks and checks invalid ranks and st
   corrupt[corrupt.length - 1] = 255
   expect(() => decodeIssueCycles(symbols, corrupt, 300)).toThrow(/cycles/)
 })
+
+test('restores sampled rosters and rejects damaged probability tables and range data', () => {
+  const rows: number[] = []
+  for (let g = 0; g < 1000; g++) {
+    const first = Array.from({ length: 36 }, (_, i) => (g * 47 + i * 11) & 8191)
+    rows.push(...first, ...first)
+  }
+  const input = Uint16Array.from(rows)
+  const [symbols, details] = encodeIssueCycles(input)!
+  expect(new DataView(details.buffer, details.byteOffset).getUint16(0, true)).toBe(0xfff1)
+  expect(decodeIssueCycles(symbols, details, input.length)).toEqual(input)
+  expect(() => decodeIssueCycles(symbols.subarray(1), details, input.length)).toThrow()
+  const extra = Buffer.concat([symbols, Buffer.of(0)])
+  expect(() => decodeIssueCycles(extra, details, input.length)).toThrow(/range/)
+  const bad = Buffer.from(details)
+  bad.fill(0, 2, 2 + 2 * 8192)
+  expect(() => decodeIssueCycles(symbols, bad, input.length)).toThrow(/cycles/)
+  bad.fill(255, 2, 2 + 2 * 8192)
+  expect(() => decodeIssueCycles(symbols, bad, input.length)).toThrow(/cycles/)
+})
+
+test('keeps a compact dictionary for thousands of repeats of a small instrument set', () => {
+  const pattern = [0, 1, 0, 1, 2, 3, 2, 3]
+  const ids = Uint16Array.from({ length: 32768 }, (_, i) => pattern[i % 8]!)
+  const [symbols, details] = encodeIssueCycles(ids)!
+  expect(Buffer.from(details).readUInt16LE()).toBe(4)
+  expect(decodeIssueCycles(symbols, details, ids.length)).toEqual(ids)
+})

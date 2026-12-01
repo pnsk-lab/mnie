@@ -1,3 +1,5 @@
+import { encodeRoster, openRoster, rosterHeaderSize, rosterMagic } from './archive-flow'
+
 export const issueLimit = 8192
 export const singleByteRanks = 224
 
@@ -88,14 +90,22 @@ export function encodeIssueCycles(issues: Uint16Array): [Uint8Array, Uint8Array]
   // If the feed rarely revisits a symbol, directly ranking every row costs less.
   if (distinct + runSizes.length + stops.length >= issues.length) return undefined
 
-  const { symbols, dictionary, suffixes } = encodeRanks(
-    firstRounds.subarray(0, distinct),
-    frequency,
-  )
+  const ids = firstRounds.subarray(0, distinct)
+  const { symbols, dictionary, suffixes } = encodeRanks(ids, frequency)
+  const roster =
+    distinct >= 16_384 && dictionary.readUInt16LE() > singleByteRanks
+      ? encodeRoster(ids, frequency, runSizes)
+      : undefined
   const size = Buffer.allocUnsafe(4)
   size.writeUInt32LE(runSizes.length)
-  const details = Buffer.concat([dictionary, size, Uint8Array.from(runSizes), stops, suffixes])
-  return [symbols, details]
+  const sizes = Uint8Array.from(runSizes)
+  if (
+    roster &&
+    roster.header.length + roster.symbols.length <
+      dictionary.length + symbols.length + suffixes.length
+  )
+    return [roster.symbols, Buffer.concat([roster.header, size, sizes, stops])]
+  return [symbols, Buffer.concat([dictionary, size, sizes, stops, suffixes])]
 }
 
 export function decodeIssueCycles(
@@ -104,24 +114,34 @@ export function decodeIssueCycles(
   rows: number,
 ): Uint16Array {
   const invalid = () => new Error('invalid BRiSK archive instrument cycles')
-  if (!Number.isSafeInteger(rows) || rows < symbols.length || !symbols.length || details.length < 6)
+  if (
+    !Number.isSafeInteger(rows) ||
+    rows <= 0 ||
+    rows > 128 * 1024 * 1024 ||
+    !symbols.length ||
+    details.length < 6
+  )
     throw invalid()
   const view = new DataView(details.buffer, details.byteOffset, details.byteLength)
-  const count = view.getUint16(0, true)
-  const dictionarySize = 2 + count * 2
+  const tag = view.getUint16(0, true)
+  const roster = tag === rosterMagic ? openRoster(symbols, details) : undefined
+  const count = roster ? issueLimit : tag
+  const dictionarySize = roster ? rosterHeaderSize : 2 + count * 2
   if (!count || count > issueLimit || dictionarySize + 4 > details.length) throw invalid()
   const dictionary = new Uint16Array(count)
-  const seen = new Uint8Array(issueLimit)
-  for (let i = 0; i < count; i++) {
-    const id = view.getUint16(2 + 2 * i, true)
-    if (id >= issueLimit || seen[id]) throw invalid()
-    seen[id] = 1
-    dictionary[i] = id
+  if (!roster) {
+    const seen = new Uint8Array(issueLimit)
+    for (let i = 0; i < count; i++) {
+      const id = view.getUint16(2 + 2 * i, true)
+      if (id >= issueLimit || seen[id]) throw invalid()
+      seen[id] = 1
+      dictionary[i] = id
+    }
   }
   let run = dictionarySize + 4
   const stops = run + view.getUint32(dictionarySize, true)
   let suffix = stops + Math.ceil(rows / 8)
-  if (suffix > details.length || !rows || rows > 128 * 1024 * 1024) throw invalid()
+  if (suffix > details.length) throw invalid()
   if (rows % 8 && details[suffix - 1]! >>> (rows % 8)) throw invalid()
   const result = new Uint16Array(rows)
   const active = new Uint16Array(issueLimit)
@@ -135,15 +155,22 @@ export function decodeIssueCycles(
       if (run >= stops) throw invalid()
       size = (size & 127) + 128 * details[run++]!
     }
-    if (!size || size > count || size > symbols.length - symbol) throw invalid()
-    for (let i = 0; i < size; i++) {
-      let rank = symbols[symbol++]!
-      if (rank >= singleByteRanks) {
-        if (suffix >= details.length) throw invalid()
-        rank = singleByteRanks + (rank - singleByteRanks) * 256 + details[suffix++]!
+    if (!size || size > count || (roster ? size > rows - row : size > symbols.length - symbol))
+      throw invalid()
+    if (roster) {
+      roster.read(active.subarray(0, size))
+    } else {
+      for (let i = 0; i < size; i++) {
+        let rank = symbols[symbol++]!
+        if (rank >= singleByteRanks) {
+          if (suffix >= details.length) throw invalid()
+          rank = singleByteRanks + (rank - singleByteRanks) * 256 + details[suffix++]!
+        }
+        if (rank >= count) throw invalid()
+        active[i] = dictionary[rank]!
       }
-      if (rank >= count) throw invalid()
-      active[i] = dictionary[rank]!
+    }
+    for (let i = 0; i < size; i++) {
       const first = bit
       while (bit < rows && !(details[stops + (bit >>> 3)]! & (1 << (bit & 7)))) bit++
       if (bit === rows) throw invalid()
@@ -164,6 +191,8 @@ export function decodeIssueCycles(
       size = next
     }
   }
-  if (symbol !== symbols.length || row !== rows || suffix !== details.length) throw invalid()
+  roster?.finish()
+  if ((!roster && symbol !== symbols.length) || row !== rows || suffix !== details.length)
+    throw invalid()
   return result
 }

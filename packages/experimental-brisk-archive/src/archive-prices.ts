@@ -3,9 +3,30 @@
 const recentLimit = 8
 const sides = 4
 
-class RecentTicks {
+export class RecentTicks {
   private readonly counts = new Uint8Array(8192 * sides)
   private readonly prices = new Uint8Array(8192 * sides * recentLimit)
+
+  // Hits keep their MTF rank. Number the unused deltas outward on both sides
+  // of the most recently touched price on this side of this instrument's book.
+  centerMiss(key: number, tick: number, code: number, restore: boolean) {
+    const count = this.counts[key]!
+    if (!count || code < count) return code
+    const start = key * recentLimit
+    const anchor = (this.prices[start]! - tick) & 255
+    let origin = anchor
+    for (let i = 0; i < count; i++) {
+      if (((this.prices[start + i]! - tick) & 255) < anchor) origin--
+    }
+    const width = 256 - count
+    const value = code - count
+    if (restore) {
+      const signed = value & 1 ? -((value + 1) >>> 1) : value >>> 1
+      return count + ((origin + signed + width) % width)
+    }
+    const distance = (value - origin + width) % width
+    return count + (distance * 2 < width ? distance * 2 : (width - distance) * 2 - 1)
+  }
 
   transform(key: number, tick: number, input: number, restore: boolean) {
     const count = this.counts[key]!
