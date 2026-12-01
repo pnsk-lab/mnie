@@ -240,10 +240,58 @@ test('initializes a finished session from the snapshot without a socket URL', as
       ],
     })
     expect(ohlc).toHaveBeenCalledWith('1301')
+    const history = vi.spyOn(connection, 'history').mockReturnValue([
+      {
+        issueId: 0,
+        code: '1301',
+        frame: 7,
+        timeUs: 30,
+        price10: 1015,
+        quantity: 200,
+        side: 1,
+      },
+    ])
+    expect(
+      await provider.invoke('investments.market.trades.list', {
+        venue: 'XTKS',
+        instrumentId: '1301',
+      }),
+    ).toEqual({
+      venue: 'XTKS',
+      instrumentId: '1301',
+      tradingDate: '2026-12-01',
+      trades: [
+        {
+          instrumentId: '1301',
+          venue: 'XTKS',
+          sourceTimeUs: 30,
+          sourceSequence: 7,
+          price: '101.5',
+          quantity: '200',
+          side: 'buy',
+        },
+      ],
+    })
+    expect(history).toHaveBeenCalledWith('1301')
+    expect(
+      await provider.invoke('investments.market.instruments.list', {
+        venue: 'XTKS',
+        instrumentIds: ['1301'],
+      }),
+    ).toEqual({
+      venue: 'XTKS',
+      tradingDate: '2026-12-01',
+      instruments: [
+        expect.objectContaining({
+          instrumentId: '1301',
+          venue: 'XTKS',
+        }),
+      ],
+    })
     await expect(
       provider.invoke('investments.market.schedule.get', { venue: 'XNAS' }),
     ).rejects.toThrow('venue XTKS')
-    expect(close).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledTimes(4)
     await provider.close()
   } finally {
     vi.unstubAllGlobals()

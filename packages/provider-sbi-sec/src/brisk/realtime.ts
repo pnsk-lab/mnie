@@ -452,6 +452,13 @@ export class BriskRealtimeConnection {
     return this.decoder.orderBook(issue.issueId, frame)
   }
 
+  /** Executed trades from the loaded session history for an issue. */
+  history(issueCode: string) {
+    const issue = this.master.find((entry) => entry.code === issueCode)
+    if (!issue) throw new Error(`issue code ${issueCode} is not in the BRiSK master`)
+    return [...this.decoder.history(new Set([issue.issueId]))]
+  }
+
   /** Five-minute OHLC intervals in session order, including the current interval. */
   ohlc(issueCode: string) {
     const issue = this.master.find((entry) => entry.code === issueCode)

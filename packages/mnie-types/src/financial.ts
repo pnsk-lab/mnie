@@ -656,10 +656,44 @@ export interface MarketOhlcSnapshot extends MarketDataInstrument {
   bars: MarketOhlcBar[]
 }
 
+export interface MarketTradeRecord extends MarketDataSourceMetadata {
+  instrumentId: string
+  venue: string
+  price: string
+  quantity: string
+  side?: 'buy' | 'sell' | 'unknown'
+}
+
+export interface MarketTradesSnapshot extends MarketDataInstrument {
+  tradingDate: string
+  trades: MarketTradeRecord[]
+}
+
+export interface MarketInstrumentMasterRecord extends MarketDataPriceLimits {
+  instrumentId: string
+  venue: string
+  name: string
+  /** Number of units per trading lot, when available. */
+  lotSize?: number
+  /** Venue-specific identifier for the tick-size schedule. */
+  tickType: string
+}
+
+export interface MarketInstrumentMasterSnapshot {
+  venue: string
+  tradingDate: string
+  instruments: MarketInstrumentMasterRecord[]
+}
+
 export type MarketDataMethods = {
   'investments.market.replay.get': MethodDefinition<MarketReplayRequest, MarketReplaySnapshot>
   'investments.market.ohlc.get': MethodDefinition<MarketDataInstrument, MarketOhlcSnapshot>
   'investments.market.schedule.get': MethodDefinition<{ venue: string }, MarketTradingSchedule>
+  'investments.market.trades.list': MethodDefinition<MarketDataInstrument, MarketTradesSnapshot>
+  'investments.market.instruments.list': MethodDefinition<
+    { venue: string; instrumentIds?: string[] },
+    MarketInstrumentMasterSnapshot
+  >
 }
 
 export type InvestmentMethods = MarketDataMethods & {
