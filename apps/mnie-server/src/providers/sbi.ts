@@ -32,6 +32,15 @@ export const connectSbi = async (
     tradePassword: nonEmpty(secret.tradePassword),
     deviceId: nonEmpty(secret.deviceId),
   }
+  const provider = await connectWithPasskey(sbiLoginOptions(secret, config), clientOptions)
+  await saveSecret(row.keyringAccount, { ...secret, session: await provider.exportSession() })
+  return provider as FinancialProvider<MethodMap>
+}
+
+export const sbiLoginOptions = (
+  secret: StoredSbiPasskeySecret,
+  config: ServerConfig,
+): LoginWithPasskeyOptions => {
   const endpointOptions: SbiEndpointOptions = {
     authBaseUrl: config.authBaseUrl,
     mtsBaseUrl: config.mtsBaseUrl,
@@ -49,12 +58,7 @@ export const connectSbi = async (
     mainSiteExchangeOrderConfirmPath: config.mainSiteExchangeOrderConfirmPath,
     mainSiteExchangeOrderCompletePath: config.mainSiteExchangeOrderCompletePath,
   }
-  const provider = await connectWithPasskey(
-    passkeyLoginOptions(secret, endpointOptions),
-    clientOptions,
-  )
-  await saveSecret(row.keyringAccount, { ...secret, session: await provider.exportSession() })
-  return provider as FinancialProvider<MethodMap>
+  return passkeyLoginOptions(secret, endpointOptions)
 }
 
 const passkeyLoginOptions = (
