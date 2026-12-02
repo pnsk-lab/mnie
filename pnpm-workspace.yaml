@@ -4,6 +4,10 @@ packages:
   - 'example'
   - 'docs'
 
+overrides:
+  '@esbuild-kit/core-utils>esbuild': 0.25.12
+  '@modelcontextprotocol/sdk>cross-spawn': 7.1.0
+
 peerDependencyRules:
   ignoreMissing:
     - '@algolia/client-search'

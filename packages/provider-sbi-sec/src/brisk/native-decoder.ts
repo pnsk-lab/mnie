@@ -63,7 +63,7 @@ export class BriskNativeDecoder {
     data = this.wire.feed(data)
     if (!data.length) return
     let start = 0
-    for (let offset = 0; offset < data.length; ) {
+    for (let offset = 0; offset < data.length;) {
       const length = streamRecordLength(data, offset)
       if (length === undefined) throw new Error('incomplete BRiSK WebSocket record')
       const end = offset + length

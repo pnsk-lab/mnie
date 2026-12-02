@@ -89,7 +89,7 @@ The model intentionally supports materially different brokerage execution models
 
 - PayPay Securities accepts amount-specified stock orders and can represent fractional ownership
   because it acts as principal in an over-the-counter transaction. This maps to `sizing.kind =
-"amount"`; provider inventory or quoting restrictions are request-specific availability failures.
+  "amount"`; provider inventory or quoting restrictions are request-specific availability failures.
   See [PayPay Securities app trading instructions](https://www.paypay-sec.co.jp/tool/trade/use/)
   and its [official FAQ](https://www.paypay-sec.co.jp/support/faq/faq.html).
 - Rakuten Securities' Kabumini odd-lot service supports quantity orders below the board lot and has

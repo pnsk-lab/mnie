@@ -66,40 +66,34 @@ const eventView = async (
   ])
   return {
     event: asEvent(event),
-    postings: postings.map(
-      (posting): Posting => ({
-        id: posting.id,
-        eventId: posting.eventId,
-        ledgerAccountId: posting.ledgerAccountId,
-        side: posting.side as Posting['side'],
-        amount: posting.amount as Posting['amount'],
-        ...(posting.role ? { role: posting.role as Posting['role'] } : {}),
-      }),
-    ),
-    bindings: bindings.map(
-      (binding): ObservationBinding => ({
-        id: binding.id,
-        observationId: binding.observationId,
-        eventId: binding.eventId,
-        ...(binding.postingIds ? { postingIds: binding.postingIds } : {}),
-        state: binding.state as ObservationBinding['state'],
-        provenance: binding.provenance as ObservationBinding['provenance'],
-        ...(binding.confidence ? { confidence: Number(binding.confidence) } : {}),
-        ...(binding.matcherVersion ? { matcherVersion: binding.matcherVersion } : {}),
-        evidence: binding.evidence as MatchEvidence[],
-        createdAt: binding.createdAt.toISOString(),
-        updatedAt: binding.updatedAt.toISOString(),
-      }),
-    ),
-    relations: relations.map(
-      (relation): EventRelation => ({
-        id: relation.id,
-        fromEventId: relation.fromEventId,
-        toEventId: relation.toEventId,
-        type: relation.type as EventRelation['type'],
-        createdAt: relation.createdAt.toISOString(),
-      }),
-    ),
+    postings: postings.map((posting): Posting => ({
+      id: posting.id,
+      eventId: posting.eventId,
+      ledgerAccountId: posting.ledgerAccountId,
+      side: posting.side as Posting['side'],
+      amount: posting.amount as Posting['amount'],
+      ...(posting.role ? { role: posting.role as Posting['role'] } : {}),
+    })),
+    bindings: bindings.map((binding): ObservationBinding => ({
+      id: binding.id,
+      observationId: binding.observationId,
+      eventId: binding.eventId,
+      ...(binding.postingIds ? { postingIds: binding.postingIds } : {}),
+      state: binding.state as ObservationBinding['state'],
+      provenance: binding.provenance as ObservationBinding['provenance'],
+      ...(binding.confidence ? { confidence: Number(binding.confidence) } : {}),
+      ...(binding.matcherVersion ? { matcherVersion: binding.matcherVersion } : {}),
+      evidence: binding.evidence as MatchEvidence[],
+      createdAt: binding.createdAt.toISOString(),
+      updatedAt: binding.updatedAt.toISOString(),
+    })),
+    relations: relations.map((relation): EventRelation => ({
+      id: relation.id,
+      fromEventId: relation.fromEventId,
+      toEventId: relation.toEventId,
+      type: relation.type as EventRelation['type'],
+      createdAt: relation.createdAt.toISOString(),
+    })),
   }
 }
 

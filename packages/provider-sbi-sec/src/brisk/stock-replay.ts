@@ -280,7 +280,7 @@ export class BriskStockReplay {
       if (cursor === undefined) throw new Error(`missing BRiSK stream frame for issue ${issueId}`)
       remaining.set(issueId, Math.max(0, cursor - stock.frame))
     }
-    for (let offset = 0; offset < data.length; ) {
+    for (let offset = 0; offset < data.length;) {
       const length = streamRecordLength(data, offset)
       if (length === undefined) throw new Error('incomplete BRiSK catch-up record')
       if ((data[offset] ?? 0) & 1) {
@@ -317,7 +317,7 @@ export class BriskStockReplay {
   private apply(data: Uint8Array, live: boolean, applyControl?: (record: Uint8Array) => void) {
     const trades: BriskTrade[] = []
     const changed = new Set<number>()
-    for (let offset = 0; offset < data.length; ) {
+    for (let offset = 0; offset < data.length;) {
       const length = streamRecordLength(data, offset)
       if (length === undefined) {
         if (!live) throw new Error('incomplete BRiSK catch-up record')

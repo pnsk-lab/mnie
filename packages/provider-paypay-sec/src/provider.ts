@@ -416,23 +416,21 @@ export const createProvider = (
           }
         }
         return {
-          items: positions.map(
-            (position): InvestmentPosition => ({
-              id: position.id,
-              accountId: account.id,
-              instrumentId: position.brandId,
-              instrumentName: position.name,
-              quantity: position.quantity ?? '0',
-              positionType: 'cash',
-              lotType: 'notApplicable',
-              marketValue: money(position.securitiesValue),
-              unrealizedProfitLoss: money(position.grossProfit),
-              averagePrice: unitPrice(acquisitionTotal(position), position.quantity),
-              currentPrice: unitPrice(position.securitiesValue, position.quantity),
-              market: position.country,
-              accountType: commonAccountType(position.accountType),
-            }),
-          ),
+          items: positions.map((position): InvestmentPosition => ({
+            id: position.id,
+            accountId: account.id,
+            instrumentId: position.brandId,
+            instrumentName: position.name,
+            quantity: position.quantity ?? '0',
+            positionType: 'cash',
+            lotType: 'notApplicable',
+            marketValue: money(position.securitiesValue),
+            unrealizedProfitLoss: money(position.grossProfit),
+            averagePrice: unitPrice(acquisitionTotal(position), position.quantity),
+            currentPrice: unitPrice(position.securitiesValue, position.quantity),
+            market: position.country,
+            accountType: commonAccountType(position.accountType),
+          })),
         } as Page<InvestmentPosition> as never
       }
       if (name === 'investments.orders.list' || name === 'transactions.list') {
@@ -480,13 +478,11 @@ export const createProvider = (
           to: input.to,
         })
         return {
-          items: transactions.items.map(
-            (transaction): HistoryItem => ({
-              kind: 'transaction',
-              occurredAt: transaction.occurredAt,
-              transaction,
-            }),
-          ),
+          items: transactions.items.map((transaction): HistoryItem => ({
+            kind: 'transaction',
+            occurredAt: transaction.occurredAt,
+            transaction,
+          })),
         } as Page<HistoryItem> as never
       }
       if (name === 'investments.instruments.search') {
@@ -516,15 +512,13 @@ export const createProvider = (
                 item.code?.toLocaleLowerCase().includes(query) ||
                 item.brandId.includes(query),
             )
-            .map(
-              (item): InvestmentInstrument => ({
-                id: item.brandId,
-                name: item.name,
-                market: item.market,
-                code: item.code,
-                imageUrl: item.imageURL,
-              }),
-            ),
+            .map((item): InvestmentInstrument => ({
+              id: item.brandId,
+              name: item.name,
+              market: item.market,
+              code: item.code,
+              imageUrl: item.imageURL,
+            })),
         } as Page<InvestmentInstrument> as never
       }
       if (name === 'investments.instruments.get') {

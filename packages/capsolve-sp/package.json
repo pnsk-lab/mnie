@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "onnxruntime-node": "^1.22.0",
-    "sharp": "^0.34.3"
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@repo/tsconfig": "workspace:*",
