@@ -40,7 +40,9 @@ describe('PayPay Bank expired-session recovery', () => {
       spyOn(keyring, 'saveSecret').mockImplementation(async (_account, value) => {
         stored = structuredClone(value as StoredPayPayBankSecret)
       })
-      const resume = spyOn(paypayBank, 'importSession').mockResolvedValueOnce(expired)
+      const resume = spyOn(paypayBank, 'importSession').mockImplementation(async (imported) =>
+        imported.sid === session.sid ? expired : renewed,
+      )
       const login = spyOn(paypayBank, 'login').mockResolvedValueOnce(renewed)
       const profile = {
         id: 'paypay-bank-profile',
@@ -64,7 +66,7 @@ describe('PayPay Bank expired-session recovery', () => {
         await result.open?.release()
       }
 
-      expect(resume).toHaveBeenCalledTimes(1)
+      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sid: 'renewed-session' }))
       expect(login).toHaveBeenCalledTimes(1)
       expect(login).toHaveBeenCalledWith({
         branchNo: session.branchNo,
