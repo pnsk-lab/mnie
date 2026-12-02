@@ -160,6 +160,27 @@ test('initializes a finished session from the snapshot without a socket URL', as
     expect(onMarketFinished).toHaveBeenCalledTimes(1)
     expect(await connection.closed).toEqual({ code: 1000, reason: '' })
     expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    const start = vi.fn(async () => {})
+    const append = vi.fn(async () => {
+      throw new Error('consumer failed')
+    })
+    await expect(BriskRealtimeConnection.connect(session, {}, { start, append })).rejects.toThrow(
+      'consumer failed',
+    )
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      master,
+      snapshot,
+      metadata: {
+        date: '2026-12-01',
+        flex_version: 18000,
+        schedule_info: connection.schedule,
+        exceptional_sq: undefined,
+        base_prices: undefined,
+      },
+    })
+    expect(append).toHaveBeenCalledExactlyOnceWith({ kind: 'snapshot' })
+
     const replayProvider = createProviderFromClient(createMethodsFromSession(session))
     try {
       const method = 'investments.market.replay.get'

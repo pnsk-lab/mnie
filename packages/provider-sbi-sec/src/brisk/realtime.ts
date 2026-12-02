@@ -3,12 +3,36 @@ import WebSocket from 'ws'
 import type { SbiSession } from '../types'
 import type {
   BriskBoard,
+  BriskBootData,
   BriskMasterIssue,
   BriskQuote,
   BriskScheduleInfo,
   BriskTrade,
 } from './protocol'
 import { ensureBriskSession } from '../methods/index'
+
+export interface BriskFeedMetadata extends BriskBootData {
+  date: string
+  flex_version: number
+  schedule_info: BriskScheduleInfo
+}
+
+export interface BriskFeedBootstrap {
+  metadata: BriskFeedMetadata
+  master: Uint8Array
+  snapshot: Uint8Array
+}
+
+export type BriskFeedEvent =
+  | { kind: 'feed' | 'catchUp'; data: Uint8Array }
+  | { kind: 'begin' | 'snapshot' }
+
+/** Receive the inputs to the decoder, in order, before symbol filtering. Treat bytes as read-only. */
+export interface BriskFeedTap {
+  start(bootstrap: BriskFeedBootstrap): Promise<void>
+  /** Return a promise to pause socket reads until the consumer has capacity again. */
+  append(event: BriskFeedEvent): Promise<void> | undefined
+}
 
 export interface BriskRealtimeConnectOptions {
   /** Issue codes to emit. Omitting this emits every issue in the market master. */
@@ -166,7 +190,11 @@ export class BriskRealtimeConnection {
     })
   }
 
-  static async connect(session: SbiSession, options: BriskRealtimeConnectOptions = {}) {
+  static async connect(
+    session: SbiSession,
+    options: BriskRealtimeConnectOptions = {},
+    tap?: BriskFeedTap,
+  ) {
     const signal = options.signal
     signal?.throwIfAborted()
     const brisk = await ensureBriskSession(session)
@@ -244,6 +272,20 @@ export class BriskRealtimeConnection {
         ? new Set(options.issueCodes)
         : options.retainQuoteHistory,
     )
+    if (tap) {
+      await tap.start({
+        metadata: {
+          date: app.date,
+          flex_version: protocolVersion,
+          schedule_info: app.schedule_info,
+          exceptional_sq: app.exceptional_sq,
+          base_prices: app.base_prices,
+        },
+        master,
+        snapshot,
+      })
+      signal?.throwIfAborted()
+    }
 
     const selectedIssueIds = options.issueCodes?.length
       ? new Set(
@@ -286,6 +328,8 @@ export class BriskRealtimeConnection {
     }
     if (!route) {
       if (options.signal?.aborted) throw new Error('BRiSK realtime connection aborted')
+      await tap?.append({ kind: 'snapshot' })
+      signal?.throwIfAborted()
       decoder.beginSnapshot()
       emitInitial()
       const connection = new BriskRealtimeConnection(undefined, decoder, boot, app.schedule_info)
@@ -297,6 +341,9 @@ export class BriskRealtimeConnection {
       let settled = false
       let starting = false
       let readyForUpdates = false
+      let pendingWrites = 0
+      let heartbeatSeen = false
+      let heartbeatTimeout: ReturnType<typeof setTimeout> | undefined
       let connection: BriskRealtimeConnection
       let frameTableTimeout: ReturnType<typeof setTimeout> | undefined
       const fail = (error: unknown) => {
@@ -309,24 +356,58 @@ export class BriskRealtimeConnection {
       if (wsUrl.origin === brisk.baseUrl.replace(/^https:/, 'wss:'))
         headers.cookie = brisk.cookieHeader
       websocket = new WebSocket(wsUrl, 'flex', { headers, maxPayload: 64 * 1024 * 1024 })
+      const transport = websocket
       connection = new BriskRealtimeConnection(websocket, decoder, boot, app.schedule_info)
-      frameTableTimeout = setTimeout(() => {
-        const error = new Error('BRiSK WebSocket timed out waiting for initial frame numbers')
+      const timeout = (message: string) => {
+        const error = new Error(message)
         fail(error)
         connection.close()
         options.onError?.(error)
-      }, 20_000)
-
-      let heartbeatTimeout: ReturnType<typeof setTimeout> | undefined
-      onHeartbeat = (time) => {
+      }
+      const watchFrameTable = () => {
+        frameTableTimeout = setTimeout(
+          () => timeout('BRiSK WebSocket timed out waiting for initial frame numbers'),
+          20_000,
+        )
+      }
+      const watchHeartbeat = () => {
         clearTimeout(heartbeatTimeout)
+        if (pendingWrites || transport.readyState !== WebSocket.OPEN) return
         heartbeatTimeout = setTimeout(() => {
-          if (websocket?.readyState !== WebSocket.OPEN) return
-          const error = new Error('BRiSK WebSocket heartbeat timed out')
-          fail(error)
-          connection.close()
-          options.onError?.(error)
+          if (transport.readyState === WebSocket.OPEN)
+            timeout('BRiSK WebSocket heartbeat timed out')
         }, 10_000)
+      }
+      const emitFeedEvent = (event: BriskFeedEvent) => {
+        const pending = tap?.append(event)
+        if (!pending) return
+        pendingWrites++
+        if (pendingWrites === 1 && !connection.closing) {
+          transport.pause()
+          clearTimeout(frameTableTimeout)
+          clearTimeout(heartbeatTimeout)
+        }
+        void pending.then(
+          () => {
+            pendingWrites--
+            if (pendingWrites || transport.readyState !== WebSocket.OPEN) return
+            if (!starting && !settled) watchFrameTable()
+            if (heartbeatSeen) watchHeartbeat()
+            transport.resume()
+          },
+          (cause: unknown) => {
+            pendingWrites--
+            const error = cause instanceof Error ? cause : new Error(String(cause))
+            fail(error)
+            connection.close()
+            options.onError?.(error)
+          },
+        )
+      }
+      watchFrameTable()
+      onHeartbeat = (time) => {
+        heartbeatSeen = true
+        watchHeartbeat()
         options.onHeartbeat?.(time)
       }
 
@@ -334,7 +415,9 @@ export class BriskRealtimeConnection {
         for (const trade of decoder.trades(selectedIssueIds)) options.onTrade?.(trade)
       }
       const emitChangedIssues = () => {
-        for (const issueId of decoder.changed()) {
+        const changed = decoder.changed()
+        if (!options.onQuote && !options.onOrderBook) return
+        for (const issueId of changed) {
           if (selectedIssueIds && !selectedIssueIds.has(issueId)) continue
           try {
             const issue = decoder.master[issueId]
@@ -361,8 +444,10 @@ export class BriskRealtimeConnection {
             if (!response.ok) await responseError(response, 'BRiSK snapshot catch-up')
             const updates = new Uint8Array(await response.arrayBuffer())
             if (settled || websocket?.readyState !== WebSocket.OPEN) return
+            emitFeedEvent({ kind: 'catchUp', data: updates })
             decoder.catchUp(updates)
           }
+          emitFeedEvent({ kind: 'begin' })
           decoder.begin()
           readyForUpdates = true
           emitInitial()
@@ -384,6 +469,7 @@ export class BriskRealtimeConnection {
             ? new Uint8Array(data)
             : new Uint8Array(Buffer.concat(data as Buffer[]))
           try {
+            emitFeedEvent({ kind: 'feed', data: frame })
             decoder.feed(frame)
           } catch (error) {
             fail(error)
@@ -410,6 +496,7 @@ export class BriskRealtimeConnection {
       })
       const abort = () => connection.close()
       websocket.on('close', (code, reasonBuffer) => {
+        clearTimeout(frameTableTimeout)
         clearTimeout(heartbeatTimeout)
         const close = { code, reason: reasonBuffer.toString() }
         signal?.removeEventListener('abort', abort)
@@ -475,6 +562,7 @@ export class BriskRealtimeConnection {
   close(code?: number, reason?: string) {
     if (!this.ws) return
     this.closing = true
+    if (this.ws.isPaused) this.ws.resume()
     if (code === undefined && reason === undefined) this.ws.close()
     else this.ws.close(code ?? 1000, reason)
     if (this.ws.readyState === WebSocket.CLOSED)
