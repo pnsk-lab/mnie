@@ -384,25 +384,6 @@ importers:
         specifier: ^5
         version: 5.9.3
 
-  packages/experimental-brisk-archive:
-    dependencies:
-      '@mnie/provider-sbi-sec':
-        specifier: workspace:*
-        version: link:../provider-sbi-sec
-    devDependencies:
-      '@repo/tsconfig':
-        specifier: workspace:*
-        version: link:../tsconfig
-      '@types/bun':
-        specifier: latest
-        version: 1.4.5
-      '@types/ws':
-        specifier: 8.18.1
-        version: 8.18.1
-      ws:
-        specifier: 8.18.3
-        version: 8.18.3
-
   packages/mnie-cli:
     dependencies:
       '@mnie/provider-mnie-server':

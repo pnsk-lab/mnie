@@ -57,7 +57,6 @@ analysis/
 .DS_Store
 
 workspace/
-*.briskar
 
 tmp
 
