@@ -371,9 +371,8 @@ const formFields = (html: string, formName: string) => {
 
 const isConnectionErrorPage = (html: string) => {
   const hasErrorForm = /<form\b[^>]*\bname=["']ERRINFO["'][^>]*>/i.test(html)
-  const hasDetailList = /class=["'][^"']*\bdetail-list01\b[^"']*["']/i.test(html)
-  const pageId = /(?:const|let|var)\s+pageId\s*=\s*["']([^"']+)["']/i.exec(html)?.[1]
-  return hasErrorForm && hasDetailList && pageId?.startsWith('ibCECEE0800') === true
+  const hasLoginForm = /<form\b[^>]*\bname=["']LLDLDIL["'][^>]*>/i.test(html)
+  return hasErrorForm || hasLoginForm
 }
 
 const assertActiveSessionPage = (html: string) => {
@@ -499,16 +498,23 @@ const createProfile = (
 ): SmbcDirectProfile => {
   let topPage = initialTopPage
 
-  const topPageForms = () => {
-    assertActiveSessionPage(topPage.html)
-    const topForm = formFields(topPage.html, 'TPALTOP')
+  const parseTopPageForms = (html: string) => {
+    assertActiveSessionPage(html)
+    if (!/<form\b[^>]*\bname=["']TPALTOP["'][^>]*>/i.test(html)) {
+      throw new SmbcDirectTwoFactorRequiredError(
+        'SMBC Direct session is no longer on the top page (response did not include TPALTOP form); two-factor authentication is required',
+      )
+    }
+    const topForm = formFields(html, 'TPALTOP')
     return {
       topForm,
-      headerForm: formFields(topPage.html, 'DIRECTHEADERFORM'),
+      headerForm: formFields(html, 'DIRECTHEADERFORM'),
       token: required(topForm, '_TOKEN'),
       formId: required(topForm, '_FORMID'),
     }
   }
+
+  const topPageForms = () => parseTopPageForms(topPage.html)
 
   const continueSession = async () => {
     const { headerForm } = topPageForms()
@@ -530,7 +536,7 @@ const createProfile = (
       html: await responseText(response, 'continue-session request'),
       url: response.url,
     }
-    assertActiveSessionPage(nextTopPage.html)
+    parseTopPageForms(nextTopPage.html)
     topPage = nextTopPage
   }
 
