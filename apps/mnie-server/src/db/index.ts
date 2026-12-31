@@ -560,6 +560,10 @@ export const createDb = (path: string) => {
     )
   `)
   sqlite.run(`
+    CREATE INDEX IF NOT EXISTS virtual_asset_movements_account_created_idx
+    ON virtual_asset_movements (virtual_account_id, created_at)
+  `)
+  sqlite.run(`
     CREATE TABLE IF NOT EXISTS virtual_operation_effects (
       virtual_account_id TEXT NOT NULL,
       provider_reference_id TEXT NOT NULL,

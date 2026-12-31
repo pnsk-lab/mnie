@@ -758,6 +758,29 @@ export const useTradingSession = (
             : []
         }),
       )
+      storedProviderPositions.value = overview.components.flatMap((component) => {
+        const profile = profiles.value.find((item) => item.id === component.profile.id)
+        const providerName =
+          providerDefinitions.value.find(
+            (provider) => provider.id === component.profile.provider.id,
+          )?.name ?? component.profile.provider.name
+        return (component.positions ?? []).flatMap((raw) => {
+          const position = positionFromApi(raw)
+          return position
+            ? [
+                {
+                  ...position,
+                  profileId: component.profile.id,
+                  profileLabel: profile?.label ?? component.profile.label,
+                  accountLabel: accountLabelForProvider(component.profile.provider.id),
+                  providerId: component.profile.provider.id,
+                  providerName,
+                  color: profile ? profileColor(profile) : component.profile.defaultColor,
+                },
+              ]
+            : []
+        })
+      })
       portfolioOrders.value = overview.components.flatMap((component) =>
         (component.orders ?? []).flatMap((item) => {
           const parsed = orderFromApi(item)
@@ -877,48 +900,19 @@ export const useTradingSession = (
       const historyPromise = listHistory({
         from,
         account: selectedScope.value === 'all' ? undefined : selectedScope.value,
-        kinds: ['snapshot', 'transaction'],
+        kinds: ['valuation', 'transaction'],
       })
         .then((history) => {
           if (scope !== selectedScope.value) return
-          const profileFor = (profileId: string) => {
-            const profile = profiles.value.find((item) => item.id === profileId)
-            if (!profile) throw new Error(`History profile was not found: ${profileId}`)
-            return profile
-          }
           const sortedHistory = history.items.sort((a, b) =>
-            a.occurredAt.localeCompare(b.occurredAt),
+            a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : 0,
           )
-          const latestPositionSnapshots = new Map<string, (typeof history.items)[number]>()
-          for (const item of sortedHistory) {
-            if (item.kind === 'snapshot' && item.profileId && item.snapshot?.positions) {
-              latestPositionSnapshots.set(item.profileId, item)
-            }
-          }
-          storedProviderPositions.value = [...latestPositionSnapshots.entries()].flatMap(
-            ([profileId, item]) => {
-              const profile = profileFor(profileId)
-              const providerName =
-                providerDefinitions.value.find((provider) => provider.id === profile.provider)
-                  ?.name ?? profile.provider
-              return (item.snapshot?.positions ?? []).flatMap((raw) => {
-                const position = positionFromApi(raw)
-                return position
-                  ? [
-                      {
-                        ...position,
-                        profileId,
-                        profileLabel: profile.label,
-                        accountLabel: accountLabelForProvider(profile.provider),
-                        providerId: profile.provider,
-                        providerName,
-                        color: profileColor(profile),
-                      },
-                    ]
-                  : []
-              })
-            },
-          )
+          const valuationValueOf = (item: (typeof history.items)[number]) =>
+            item.kind === 'valuation'
+              ? Number(item.valuation?.amount.value)
+              : item.kind === 'snapshot'
+                ? Number(item.snapshot?.valuation?.amount.value)
+                : Number.NaN
           const historyValues = new Map<string, number>()
           const historyGroup = (profileId: string) => {
             const profile = profiles.value.find((candidate) => candidate.id === profileId)
@@ -942,8 +936,8 @@ export const useTradingSession = (
           const forwardPoints = sortedHistory.flatMap((item) => {
             if (!item.profileId) return []
             let value: number | undefined
-            if (item.kind === 'snapshot') {
-              value = Number(item.snapshot?.valuation?.amount.value)
+            if (item.kind === 'valuation' || item.kind === 'snapshot') {
+              value = valuationValueOf(item)
             } else if (item.kind === 'transaction' && item.transaction) {
               const transaction = item.transaction
               const balanceAfter = Number(transaction.balanceAfter?.money.value)
@@ -979,15 +973,11 @@ export const useTradingSession = (
             ...new Set(sortedHistory.flatMap((item) => item.profileId ?? [])),
           ].flatMap((profileId) => {
             const profileHistory = sortedHistory.filter((item) => item.profileId === profileId)
-            const firstSnapshotIndex = profileHistory.findIndex(
-              (item) =>
-                item.kind === 'snapshot' &&
-                Number.isFinite(Number(item.snapshot?.valuation?.amount.value)),
+            const firstSnapshotIndex = profileHistory.findIndex((item) =>
+              Number.isFinite(valuationValueOf(item)),
             )
             if (firstSnapshotIndex < 0) return []
-            let value = Number(
-              profileHistory[firstSnapshotIndex]?.snapshot?.valuation?.amount.value,
-            )
+            let value = valuationValueOf(profileHistory[firstSnapshotIndex]!)
             const transactionGroups = Map.groupBy(
               profileHistory
                 .slice(0, firstSnapshotIndex)

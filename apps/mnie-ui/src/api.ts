@@ -155,6 +155,12 @@ export interface HistoryItem {
   profileId?: string
   occurredAt: string
   transaction?: MobileSuicaTransaction & { accountId: string }
+  valuation?: {
+    amount: { currency: string; value: string }
+    asOf: string
+    holdingsAmount?: { currency: string; value: string }
+    cashAmount?: { currency: string; value: string }
+  }
   snapshot?: {
     accountId: string
     capturedAt: string
