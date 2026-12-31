@@ -371,8 +371,9 @@ const formFields = (html: string, formName: string) => {
 
 const isConnectionErrorPage = (html: string) => {
   const hasErrorForm = /<form\b[^>]*\bname=["']ERRINFO["'][^>]*>/i.test(html)
-  const hasLoginForm = /<form\b[^>]*\bname=["']LLDLDIL["'][^>]*>/i.test(html)
-  return hasErrorForm || hasLoginForm
+  const hasDetailList = /class=["'][^"']*\bdetail-list01\b[^"']*["']/i.test(html)
+  const pageId = /(?:const|let|var)\s+pageId\s*=\s*["']([^"']+)["']/i.exec(html)?.[1]
+  return hasErrorForm && hasDetailList && pageId?.startsWith('ibCECEE0800') === true
 }
 
 const assertActiveSessionPage = (html: string) => {
