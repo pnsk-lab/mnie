@@ -1,6 +1,6 @@
-import type { Transaction, HistoryItem } from '@mnie/types'
+import type { AssetValuation, Transaction, HistoryItem } from '@mnie/types'
 import { sha256 } from './security/crypto'
-import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, lte, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import {
   accountAudit,
@@ -155,6 +155,26 @@ type PublicHistoryItem = {
   }
 }
 
+const publicTransactionFields = new Set([
+  'id',
+  'accountId',
+  'kind',
+  'direction',
+  'status',
+  'amount',
+  'occurredAt',
+  'description',
+  'balanceAfter',
+  'merchant',
+  'counterparty',
+  'transit',
+  'charge',
+  'reward',
+  'investment',
+])
+
+const compareIsoStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
 export const accountHistory = async (
   db: Db,
   access: AccountAccess,
@@ -166,121 +186,153 @@ export const accountHistory = async (
   if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from > to)
     throw new Error('invalid history range')
   if (!accounts.length) return { items: [], errors: [] }
-  const rows = db
-    .select()
-    .from(virtualAssetMovements)
-    .where(
-      and(
-        inArray(
-          virtualAssetMovements.virtualAccountId,
-          accounts.map((account) => account.id),
-        ),
-        gte(virtualAssetMovements.createdAt, from),
-        lte(virtualAssetMovements.createdAt, to),
-      ),
-    )
-    .orderBy(asc(virtualAssetMovements.createdAt))
-    .all()
-  const items: Array<HistoryItem & { accountId?: string }> = rows.map<PublicHistoryItem>((row) => {
-    const delta = addDecimal(addDecimal(row.availableDelta, row.reservedDelta), row.pendingDelta)
-    return {
-      kind: 'transaction',
-      profileId: row.virtualAccountId,
-      accountId: row.virtualAccountId,
-      occurredAt: row.createdAt.toISOString(),
-      transaction: {
-        id: row.id,
-        accountId: row.virtualAccountId,
-        kind: 'other',
-        direction:
-          compareDecimal(delta, '0') < 0
-            ? 'debit'
-            : compareDecimal(delta, '0') > 0
-              ? 'credit'
-              : 'neutral',
-        status: 'posted',
-        amount: row.assetKey.startsWith('cash:')
-          ? {
-              kind: 'money',
-              money: { currency: row.assetKey.slice(5), value: delta.replace(/^-/, '') },
-            }
-          : null,
-        occurredAt: row.createdAt.toISOString(),
-        description: row.eventType,
-        assetKey: row.assetKey,
-        availableDelta: row.availableDelta,
-        reservedDelta: row.reservedDelta,
-        pendingDelta: row.pendingDelta,
-      },
-    }
-  })
-  for (const account of accounts.filter(
-    (item) => item.category !== 'brokerage' && item.systemRole !== 'unallocated',
-  )) {
-    const physical = db
-      .select({ physical: financialAccounts })
-      .from(virtualAccounts)
-      .innerJoin(financialAccounts, eq(financialAccounts.id, virtualAccounts.physicalAccountId))
-      .where(eq(virtualAccounts.id, account.id))
-      .get()!.physical
+  const kinds = new Set(Array.isArray(input.kinds) ? input.kinds : ['transaction', 'snapshot'])
+  const accountIds = accounts.map((account) => account.id)
+  const items: Array<HistoryItem & { accountId?: string }> = []
+
+  if (kinds.has('transaction')) {
     const rows = db
       .select()
-      .from(historyTransactions)
+      .from(virtualAssetMovements)
       .where(
         and(
-          eq(historyTransactions.profileId, physical.profileId),
-          gte(historyTransactions.occurredAt, from),
-          lte(historyTransactions.occurredAt, to),
+          inArray(virtualAssetMovements.virtualAccountId, accountIds),
+          gte(virtualAssetMovements.createdAt, from),
+          lte(virtualAssetMovements.createdAt, to),
+        ),
+      )
+      .orderBy(asc(virtualAssetMovements.createdAt))
+      .all()
+    for (const row of rows) {
+      const delta = addDecimal(addDecimal(row.availableDelta, row.reservedDelta), row.pendingDelta)
+      items.push({
+        kind: 'transaction',
+        profileId: row.virtualAccountId,
+        accountId: row.virtualAccountId,
+        occurredAt: row.createdAt.toISOString(),
+        transaction: {
+          id: row.id,
+          accountId: row.virtualAccountId,
+          kind: 'other',
+          direction:
+            compareDecimal(delta, '0') < 0
+              ? 'debit'
+              : compareDecimal(delta, '0') > 0
+                ? 'credit'
+                : 'neutral',
+          status: 'posted',
+          amount: row.assetKey.startsWith('cash:')
+            ? {
+                kind: 'money',
+                money: { currency: row.assetKey.slice(5), value: delta.replace(/^-/, '') },
+              }
+            : null,
+          occurredAt: row.createdAt.toISOString(),
+          description: row.eventType,
+          assetKey: row.assetKey,
+          availableDelta: row.availableDelta,
+          reservedDelta: row.reservedDelta,
+          pendingDelta: row.pendingDelta,
+        },
+      } as PublicHistoryItem)
+    }
+
+    const nonBrokerageAccounts = accounts.filter(
+      (item) => item.category !== 'brokerage' && item.systemRole !== 'unallocated',
+    )
+    if (nonBrokerageAccounts.length) {
+      const physicalRows = db
+        .select({
+          virtualAccountId: virtualAccounts.id,
+          physical: financialAccounts,
+        })
+        .from(virtualAccounts)
+        .innerJoin(financialAccounts, eq(financialAccounts.id, virtualAccounts.physicalAccountId))
+        .where(
+          inArray(
+            virtualAccounts.id,
+            nonBrokerageAccounts.map((item) => item.id),
+          ),
+        )
+        .all()
+      const physicalByAccount = new Map(
+        physicalRows.map((row) => [row.virtualAccountId, row.physical]),
+      )
+      for (const account of nonBrokerageAccounts) {
+        const physical = physicalByAccount.get(account.id)
+        if (!physical) continue
+        const txRows = db
+          .select()
+          .from(historyTransactions)
+          .where(
+            and(
+              eq(historyTransactions.profileId, physical.profileId),
+              gte(historyTransactions.occurredAt, from),
+              lte(historyTransactions.occurredAt, to),
+            ),
+          )
+          .all()
+        for (const row of txRows) {
+          const transaction = row.transaction as import('@mnie/types').Transaction
+          if (transaction.accountId !== physical.providerAccountId) continue
+          const publicTransaction = {
+            ...transaction,
+            id: `transaction_${sha256(`${account.id}:${row.transactionId}`)}`,
+            accountId: account.id,
+          }
+          for (const field of Object.keys(publicTransaction))
+            if (!publicTransactionFields.has(field))
+              Reflect.deleteProperty(publicTransaction, field)
+          items.push({
+            kind: 'transaction',
+            profileId: account.id,
+            accountId: account.id,
+            occurredAt: row.occurredAt.toISOString(),
+            transaction: publicTransaction,
+          })
+        }
+      }
+    }
+  }
+
+  if (kinds.has('valuation')) {
+    const valuationRows = db
+      .select({
+        accountId: virtualAccountSnapshots.accountId,
+        capturedAt: virtualAccountSnapshots.capturedAt,
+        valuationJson: sql<
+          string | null
+        >`json_extract(${virtualAccountSnapshots.snapshot}, '$.valuation')`,
+      })
+      .from(virtualAccountSnapshots)
+      .where(
+        and(
+          inArray(virtualAccountSnapshots.accountId, accountIds),
+          gte(virtualAccountSnapshots.capturedAt, from),
+          lte(virtualAccountSnapshots.capturedAt, to),
         ),
       )
       .all()
-    for (const row of rows) {
-      const transaction = row.transaction as import('@mnie/types').Transaction
-      if (transaction.accountId !== physical.providerAccountId) continue
-      const publicTransaction = {
-        ...transaction,
-        id: `transaction_${sha256(`${account.id}:${row.transactionId}`)}`,
-        accountId: account.id,
-      }
-      const fields = new Set([
-        'id',
-        'accountId',
-        'kind',
-        'direction',
-        'status',
-        'amount',
-        'occurredAt',
-        'description',
-        'balanceAfter',
-        'merchant',
-        'counterparty',
-        'transit',
-        'charge',
-        'reward',
-        'investment',
-      ])
-      for (const field of Object.keys(publicTransaction))
-        if (!fields.has(field)) Reflect.deleteProperty(publicTransaction, field)
+    for (const row of valuationRows) {
+      if (!row.valuationJson) continue
+      const valuation = JSON.parse(row.valuationJson) as AssetValuation
       items.push({
-        kind: 'transaction',
-        profileId: account.id,
-        accountId: account.id,
-        occurredAt: row.occurredAt.toISOString(),
-        transaction: publicTransaction,
+        kind: 'valuation',
+        profileId: row.accountId,
+        accountId: row.accountId,
+        occurredAt: row.capturedAt.toISOString(),
+        valuation,
       })
     }
   }
-  const kinds = Array.isArray(input.kinds) ? input.kinds : ['transaction', 'snapshot']
-  if (kinds.includes('snapshot')) {
+
+  if (kinds.has('snapshot')) {
     const snapshots = db
       .select()
       .from(virtualAccountSnapshots)
       .where(
         and(
-          inArray(
-            virtualAccountSnapshots.accountId,
-            accounts.map((account) => account.id),
-          ),
+          inArray(virtualAccountSnapshots.accountId, accountIds),
           gte(virtualAccountSnapshots.capturedAt, from),
           lte(virtualAccountSnapshots.capturedAt, to),
         ),
@@ -295,8 +347,12 @@ export const accountHistory = async (
         snapshot: snapshot.snapshot,
       })
   }
-  items.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
-  return { items: items.filter((item) => kinds.includes(item.kind)), errors: [] }
+  items.sort((a, b) => compareIsoStrings(a.occurredAt, b.occurredAt))
+  const limit =
+    typeof input.limit === 'number' && Number.isFinite(input.limit) && input.limit >= 0
+      ? Math.floor(input.limit)
+      : items.length
+  return { items: items.slice(0, limit), errors: [] }
 }
 
 export const accountActivity = async (db: Db, accountId: string, access: AccountAccess) => {
